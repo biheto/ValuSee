@@ -1,5 +1,6 @@
 let product = null;
 let config = { appUrl: 'https://valusee.com', apiUrl: '', accessToken: '', accountEmail: '' };
+let captchaId = '';
 const byId = (id) => document.getElementById(id);
 const supportedHosts = ['jd.com', 'taobao.com', 'tmall.com', 'pinduoduo.com', 'yangkeduo.com'];
 
@@ -13,8 +14,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 function bindEvents() {
-  byId('settings').addEventListener('click', () => { byId('settingsPanel').hidden = !byId('settingsPanel').hidden; });
+  byId('settings').addEventListener('click', () => {
+    byId('settingsPanel').hidden = !byId('settingsPanel').hidden;
+    if (!byId('settingsPanel').hidden && !captchaId) void loadCaptcha();
+  });
   byId('connect').addEventListener('click', connect);
+  byId('refreshCaptcha').addEventListener('click', () => { void loadCaptcha(); });
   byId('disconnect').addEventListener('click', disconnect);
   byId('capture').addEventListener('click', sendCapture);
   byId('retry').addEventListener('click', collectCurrentPage);
@@ -28,19 +33,23 @@ async function connect() {
   const password = byId('password').value;
   const mfaCode = byId('mfaCode').value.trim();
   if (!email || !password) return setStatus('请输入登录邮箱和密码。', true);
+  const captchaCode = byId('captchaCode').value.trim();
+  if (!captchaId || !/^[A-Za-z0-9]{4,6}$/.test(captchaCode)) return setStatus('请输入图形验证码。', true);
   setBusy('connect', true);
   setStatus('正在验证账户...');
   try {
     const { response, baseUrl } = await fetchApi('/api/v1/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, mfa_code: mfaCode }),
+      body: JSON.stringify({ email, password, mfa_code: mfaCode, captcha_id: captchaId, captcha_code: captchaCode }),
     }, appUrl, '');
     if (!response.ok) throw new Error(await responseMessage(response));
     const data = await response.json();
     config = { appUrl, apiUrl: baseUrl, accessToken: data.access_token, accountEmail: data.user?.email || email };
     await chrome.storage.local.set(config);
     byId('password').value = '';
+    byId('captchaCode').value = '';
+    captchaId = '';
     byId('mfaCode').value = '';
     byId('settingsPanel').hidden = true;
     updateConnection(true);
@@ -49,6 +58,7 @@ async function connect() {
     await clearSession();
     byId('settingsPanel').hidden = false;
     setStatus(`连接失败：${error.message}`, true);
+    await loadCaptcha();
   } finally { setBusy('connect', false); }
 }
 
@@ -95,11 +105,11 @@ async function collectCurrentPage() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id || !isSupportedUrl(tab.url || '')) throw new Error('请打开京东、淘宝、天猫或拼多多商品详情页。');
-    let ready = await sendTabMessage(tab.id, { type: 'VALUSee_PING_V7' });
-    if (!ready?.ok || ready.version !== '0.4.4') {
+    let ready = await sendTabMessage(tab.id, { type: 'VALUSee_PING_V8' });
+    if (!ready?.ok || ready.version !== '0.4.5') {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
     }
-    const response = await sendTabMessage(tab.id, { type: 'VALUSee_COLLECT_PRODUCT_V7' });
+    const response = await sendTabMessage(tab.id, { type: 'VALUSee_COLLECT_PRODUCT_V8' });
     if (!response?.ok || !response.product) throw new Error(response?.error || '页面采集脚本未响应，请刷新商品页后重试。');
     product = response.product;
     fillEditor(product);
@@ -207,6 +217,25 @@ async function fetchApi(path, options, appUrl = config.appUrl, preferred = confi
   throw lastError || new Error('ValuSee API 暂时无法连接');
 }
 
+async function loadCaptcha() {
+  byId('refreshCaptcha').disabled = true;
+  byId('captchaImage').removeAttribute('src');
+  captchaId = '';
+  byId('captchaCode').value = '';
+  try {
+    const { response } = await fetchApi('/api/v1/auth/captcha', {}, byId('appUrl').value || config.appUrl, config.apiUrl);
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const data = await response.json();
+    captchaId = data.captcha_id || '';
+    byId('captchaImage').src = data.image || '';
+    byId('captchaImage').alt = captchaId ? '输入图片中的验证码' : '验证码加载失败';
+    if (!captchaId || !data.image) throw new Error('验证码响应缺少必要字段');
+  } catch (error) {
+    byId('captchaImage').alt = '验证码加载失败';
+    setStatus(`验证码加载失败：${error.message}`, true);
+  } finally { byId('refreshCaptcha').disabled = false; }
+}
+
 function normalizedAppUrl(value) {
   const parsed = new URL(String(value || '').trim());
   const local = ['127.0.0.1', 'localhost'].includes(parsed.hostname);
@@ -231,6 +260,17 @@ async function clearSession() {
   updateConnection(false);
 }
 async function responseMessage(response) {
-  try { const data = await response.json(); return data.detail || `HTTP ${response.status}`; }
+  try {
+    const data = await response.json();
+    const detail = data.detail;
+    if (Array.isArray(detail)) return detail.map((item) => {
+      if (typeof item === 'string') return item;
+      if (!item || typeof item !== 'object') return String(item);
+      const field = Array.isArray(item.loc) ? item.loc.filter((part) => part !== 'body').join('.') : '';
+      return [field, item.msg || JSON.stringify(item)].filter(Boolean).join('：');
+    }).join('；') || `HTTP ${response.status}`;
+    if (detail && typeof detail === 'object') return JSON.stringify(detail);
+    return detail || `HTTP ${response.status}`;
+  }
   catch { return `HTTP ${response.status}`; }
 }

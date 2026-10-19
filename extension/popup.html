@@ -8,6 +8,8 @@
         <label>ValuSee 地址<input id="appUrl" type="url" placeholder="https://valusee.com" /></label>
         <label>登录邮箱<input id="email" type="email" autocomplete="username" /></label>
         <label>登录密码<input id="password" type="password" autocomplete="current-password" /></label>
+        <div class="captcha-row"><img id="captchaImage" alt="图形验证码加载中" /><button id="refreshCaptcha" class="secondary" type="button" title="刷新验证码">刷新</button></div>
+        <label>图形验证码<input id="captchaCode" type="text" inputmode="text" autocomplete="off" maxlength="6" placeholder="输入图片中的 4-6 位字母或数字" /></label>
         <label>动态验证码（管理员开启 MFA 后必填）<input id="mfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="32" /></label>
         <button id="connect">连接账户</button><button id="disconnect" class="secondary">断开连接</button>
       </section>

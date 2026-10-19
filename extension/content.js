@@ -1,6 +1,6 @@
 (() => {
-  if (window.__VALUSeeCollectorV7) return;
-  window.__VALUSeeCollectorV7 = true;
+  if (window.__VALUSeeCollectorV8) return;
+  window.__VALUSeeCollectorV8 = true;
 
   const clean = (value) => String(value || '').trim().replace(/\s+/g, ' ');
   const firstText = (selectors) => {
@@ -293,7 +293,7 @@
       warranty_months: 12, store_name: storeName(offers.seller?.name || embeddedString(source, ['mallName', 'shopName', 'storeName', 'merchantName']) || firstText(selectors.store) || storeFromBody()), image_url: String(imageUrl).slice(0, 1000),
       selected_variant: variant, region: firstText(selectors.region) || 'unknown',
       membership: memberPriceText ? '页面显示会员条件' : 'unknown', observation_status: 'requires_confirmation',
-      evidence: { type: 'browser_visible_page', url: canonicalUrl(), page_title: document.title, image_url: imageUrl, collector_version: '0.4.4', price_basis: effectivePrice ? 'visible_effective_price' : wholesalePrice ? 'visible_wholesale_minimum' : 'visible_page_price' },
+      evidence: { type: 'browser_visible_page', url: canonicalUrl(), page_title: document.title, image_url: imageUrl, collector_version: '0.4.5', price_basis: effectivePrice ? 'visible_effective_price' : wholesalePrice ? 'visible_wholesale_minimum' : 'visible_page_price' },
       notes: `由 ValuSee 扩展读取当前可见页面；${effectivePrice ? '当前价格采用页面券后/到手价，不再重复扣减页面优惠；' : ''}${wholesalePrice ? '当前价格采用批发区间最低价，最终价格须按包装规格和采购数量确认；' : ''}发送前请确认 SKU、地区、会员资格、优惠和价格。`,
     };
     const missing = [];
@@ -304,8 +304,8 @@
   };
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message?.type === 'VALUSee_PING_V7') sendResponse({ ok: true, version: '0.4.4' });
-    if (message?.type === 'VALUSee_COLLECT_PRODUCT_V7') {
+    if (message?.type === 'VALUSee_PING_V8') sendResponse({ ok: true, version: '0.4.5' });
+    if (message?.type === 'VALUSee_COLLECT_PRODUCT_V8') {
       (async () => {
         try { await waitForJdTitle(); sendResponse({ ok: true, ...collect() }); }
         catch (error) { sendResponse({ ok: false, error: `页面读取失败：${error.message}` }); }

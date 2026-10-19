@@ -34,7 +34,7 @@ async function captureFixture(page: import('@playwright/test').Page, url: string
   return page.evaluate(() => new Promise<Capture>((resolve, reject) => {
     const target = window as typeof window & { __valueseeListener?: (...args: unknown[]) => void };
     const timeout = window.setTimeout(() => reject(new Error('collector did not respond')), 7000);
-    target.__valueseeListener?.({ type: 'VALUSee_COLLECT_PRODUCT_V7' }, {}, (response: Capture) => {
+    target.__valueseeListener?.({ type: 'VALUSee_COLLECT_PRODUCT_V8' }, {}, (response: Capture) => {
       window.clearTimeout(timeout);
       resolve(response);
     });
