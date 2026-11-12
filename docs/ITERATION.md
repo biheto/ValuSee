@@ -43,5 +43,6 @@ docker stop valuesee-iteration-pg valuesee-iteration-mq
 - TypeScript/Vite 生产构建通过；现有主包大小警告不影响构建。
 - 正确性 lint 通过；依赖安全更新后 npm audit、pip-audit 均未发现已知漏洞，`pip check` 无依赖冲突。
 - GitHub Actions 已加入隔离的真实数据库、消息队列和验收命令。
+- 浏览器 CI 固定 Ubuntu 24.04，避免 `ubuntu-latest` 升级至当前 Playwright 未支持的系统版本。
 
 Outbox 等表为增量创建，旧监控目标进行回填，不删除历史业务数据。上线仍应先备份数据库、在预发布环境验证，并观察未处理事件和通知投递积压。默认不跨用户共享私有优惠；本轮没有开放匿名价格发布或新增自动下单能力。真实模型效果和真实电商页面采集覆盖率不由这些离线测试代替。

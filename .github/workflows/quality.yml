@@ -6,7 +6,8 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Playwright 1.55 supports Ubuntu 24.04; avoid unsupported image drift.
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: pgvector/pgvector:pg17
