@@ -11,11 +11,11 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 valuesee
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml security-constraints.txt README.md LICENSE ./
 COPY app ./app
 COPY extension ./extension
 COPY --from=web-builder /build/web/dist ./web/dist
-RUN pip install --no-cache-dir ".[ocr,llm]" \
+RUN pip install --no-cache-dir -c security-constraints.txt ".[ocr,llm]" \
     && mkdir -p /app/data/uploads \
     && chown -R valuesee:valuesee /app
 USER valuesee

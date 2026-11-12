@@ -119,6 +119,7 @@ def publish_monitor_event(payload: dict[str, Any]) -> bool:
     url = os.getenv("RABBITMQ_URL", "").strip()
     if not url:
         return False
+    connection = None
     try:
         import pika
 
@@ -138,10 +139,12 @@ def publish_monitor_event(payload: dict[str, Any]) -> bool:
             ),
             mandatory=True,
         )
-        connection.close()
         return True
     except Exception:
         return False
+    finally:
+        if connection is not None and connection.is_open:
+            connection.close()
 
 
 def infrastructure_health() -> dict[str, dict[str, Any]]:

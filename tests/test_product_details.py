@@ -14,6 +14,7 @@ def product(url: str, sku: str, *, platform: str = "JD", price: float = 1499) ->
         "sku": sku,
         "specs": {"size": "27 inch", "power": "90W"},
         "price": price,
+        "observation_status": "confirmed",
         "coupon": 0,
         "platform_discount": 0,
         "member_discount": 0,

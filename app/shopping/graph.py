@@ -9,6 +9,8 @@ from langgraph.graph import END, StateGraph
 
 from app.harness.events import utc_now_iso
 from app.providers.llm_provider import llm_provider
+from app.shopping.identity import same_item_relation, variant_conflict
+from app.shopping.reporting import evidence_catalog, render_explanations
 
 
 class ShoppingState(TypedDict, total=False):
@@ -519,8 +521,9 @@ def _orchestrate_next_actions(state: ShoppingState) -> ShoppingState:
 def _report(state: ShoppingState) -> ShoppingState:
     fallback_report = _build_report(state)
     report_result = llm_provider.generate_with_status(
-        "你是 ValuSee 购物 Reporter Agent。基于规则事实和各 Agent 解释生成中文购买决策报告。价格、风险等级、同款关系和推荐索引必须原样保留；缺少证据时明确说明，不得编造。输出 Markdown。",
+        '选择最有助于决策的规则证据。只返回 JSON：{"explanations":[{"candidate_index":0,"evidence_ids":["candidate:0:price"]}]}。不得输出其他字段或自由文本；证据 ID 必须来自 evidence_catalog。',
         json.dumps({
+            "evidence_catalog": evidence_catalog(state),
             "rule_facts": {
                 "matches": state.get("same_item_matches", []),
                 "prices": state.get("price_breakdowns", []),
@@ -539,13 +542,14 @@ def _report(state: ShoppingState) -> ShoppingState:
                 "supervisor": state.get("supervisor_review", {}),
             },
         }, ensure_ascii=False),
-        fallback_report,
+        '{"explanations":[]}',
         agent="shopping_reporter",
-        prompt_version="shopping_reporter.v1",
+        prompt_version="shopping_reporter.v2",
     )
-    report = str(report_result.get("text") or fallback_report)
+    explanations, validated = render_explanations(str(report_result.get("text") or ""), state)
+    report = fallback_report + explanations
     report = f"{report.rstrip()}\n\n---\n\n{_build_rule_fact_sheet(state)}"
-    statuses = {**state.get("agent_status", {}), "shopping_reporter": _agent_event_data(report_result)}
+    statuses = {**state.get("agent_status", {}), "shopping_reporter": _agent_event_data(report_result, evidence_validated=validated, template_fallback=not validated)}
     result = {
         "best_index": state.get("best_index"),
         "recommendation": state.get("recommendation"),
@@ -879,74 +883,11 @@ def _signature(brand: str, model: str, sku: str, specs: dict[str, str]) -> str:
 
 
 def _same_item_relation(anchor: dict[str, Any], item: dict[str, Any]) -> tuple[str, float, list[str]]:
-    if anchor["index"] == item["index"]:
-        return "same", 1.0, ["同一候选项"]
-    reasons = []
-    if _has_conflicting_variant(anchor, item):
-        return "different", 0.12, ["接口/版本/成色存在明显冲突"]
-    if anchor["signature"] == item["signature"] and anchor["signature"]:
-        return "same", 0.98, ["品牌、型号和关键规格一致"]
-
-    score = 0.0
-    if anchor["brand"] and anchor["brand"] == item["brand"]:
-        score += 0.25
-        reasons.append("品牌一致")
-    if anchor["model"] and anchor["model"] == item["model"]:
-        score += 0.4
-        reasons.append("标准型号一致")
-    if anchor["sku"] and anchor["sku"] == item["sku"]:
-        score += 0.3
-        reasons.append("SKU 一致")
-
-    anchor_tokens = _tokens(anchor["title"] + " " + anchor["model"])
-    item_tokens = _tokens(item["title"] + " " + item["model"])
-    if anchor_tokens and item_tokens:
-        overlap = len(anchor_tokens & item_tokens) / max(len(anchor_tokens | item_tokens), 1)
-        score += overlap * 0.35
-        if overlap > 0:
-            reasons.append(f"标题/型号重合度 {overlap:.2f}")
-
-    if _specs_overlap(anchor.get("specs", {}), item.get("specs", {})):
-        score += 0.15
-        reasons.append("关键规格存在交集")
-
-    if any(token in item["title"] for token in ["翻新", "二手", "拆封", "海外"]) or any(token in anchor["title"] for token in ["翻新", "二手", "拆封", "海外"]):
-        reasons.append("存在不同版本或成色信号")
-        score -= 0.2
-
-    confidence = max(0.05, min(0.98, round(score, 2)))
-    if confidence >= 0.75:
-        relation = "same"
-    elif confidence >= 0.45:
-        relation = "similar"
-    else:
-        relation = "different"
-    return relation, confidence, reasons or ["仅部分信息重合"]
+    return same_item_relation(anchor, item)
 
 
 def _has_conflicting_variant(anchor: dict[str, Any], item: dict[str, Any]) -> bool:
-    a_text = _normalize_text(f"{anchor.get('title', '')} {anchor.get('model', '')} {anchor.get('sku', '')}")
-    b_text = _normalize_text(f"{item.get('title', '')} {item.get('model', '')} {item.get('sku', '')}")
-    conflict_pairs = [
-        ("usbc", "lightning"),
-        ("typec", "lightning"),
-        ("usb c", "lightning"),
-        ("usb-c", "lightning"),
-    ]
-    for left, right in conflict_pairs:
-        if left in a_text and right in b_text:
-            return True
-        if right in a_text and left in b_text:
-            return True
-    a_specs = anchor.get("specs", {}) or {}
-    b_specs = item.get("specs", {}) or {}
-    for key in ("version", "interface", "generation", "color", "capacity", "size"):
-        a_value = _normalize_text(str(a_specs.get(key) or ""))
-        b_value = _normalize_text(str(b_specs.get(key) or ""))
-        if a_value and b_value and a_value != b_value and key in {"version", "interface", "generation"}:
-            if len(a_value) <= 16 and len(b_value) <= 16:
-                return True
-    return False
+    return variant_conflict(anchor, item)
 
 
 def _specs_overlap(left: dict[str, str], right: dict[str, str]) -> bool:

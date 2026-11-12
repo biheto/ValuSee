@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const pythonCommand = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'py -3.13' : 'python3');
+const apiPort = Number(process.env.E2E_API_PORT || 8101);
+const webPort = Number(process.env.E2E_WEB_PORT || 5174);
 
 export default defineConfig({
   testDir: './e2e',
@@ -9,7 +11,7 @@ export default defineConfig({
   workers: 1,
   reporter: process.env.CI ? [['html', { open: 'never' }], ['github']] : 'list',
   use: {
-    baseURL: 'http://127.0.0.1:5174',
+    baseURL: `http://127.0.0.1:${webPort}`,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
@@ -36,26 +38,26 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: `${pythonCommand} -m uvicorn app.main:app --host 127.0.0.1 --port 8101`,
+      command: `${pythonCommand} -m uvicorn app.main:app --host 127.0.0.1 --port ${apiPort}`,
       cwd: '..',
-      url: 'http://127.0.0.1:8101/health',
+      url: `http://127.0.0.1:${apiPort}/health`,
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
       env: {
         ...process.env,
         APP_ENV: 'test',
         VALUSee_JWT_SECRET: 'e2e-only-secret-not-for-production-use',
-        VALUSee_SQLITE_PATH: '.test-tmp/e2e-valuesee.db',
+        VALUSee_SQLITE_PATH: process.env.VALUSee_SQLITE_PATH || '.test-tmp/e2e-valuesee.db',
         VALUSee_EMAIL_TRANSPORT: 'console',
       },
     },
     {
-      command: 'npm run dev -- --port 5174',
+      command: `npm run dev -- --port ${webPort}`,
       cwd: '.',
-      url: 'http://127.0.0.1:5174',
+      url: `http://127.0.0.1:${webPort}`,
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
-      env: { ...process.env, VALUSee_API_TARGET: 'http://127.0.0.1:8101' },
+      env: { ...process.env, VALUSee_API_TARGET: `http://127.0.0.1:${apiPort}` },
     },
   ],
 });

@@ -41,6 +41,9 @@ def test_price_event_contract_is_json_serializable():
 
 
 class ConsumerChannel(FakeChannel):
+    def confirm_delivery(self):
+        self.confirms_enabled = True
+
     def __init__(self, messages):
         super().__init__()
         self.messages = list(messages)
@@ -123,3 +126,18 @@ def test_worker_heartbeat_is_written_to_configured_path(monkeypatch, tmp_path):
     monkeypatch.setenv("VALUSee_WORKER_HEARTBEAT_PATH", str(heartbeat))
     write_heartbeat()
     assert heartbeat.is_file()
+
+
+def test_retry_publish_failure_never_acknowledges_original(monkeypatch):
+    import pytest
+    channel = ConsumerChannel([queue_message(8, {"type": "price_snapshot", "snapshot_id": "one"})])
+    install_fake_pika(monkeypatch, channel)
+    def fail_publish(**kwargs):
+        assert channel.confirms_enabled and kwargs["mandatory"]
+        raise ConnectionError("broker lost before confirm")
+    channel.basic_publish = fail_publish
+    def fail_handler(_payload):
+        raise TimeoutError("transient failure")
+    with pytest.raises(ConnectionError):
+        consume_events(fail_handler)
+    assert channel.acked == []

@@ -7,18 +7,41 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: iteration_test
+          POSTGRES_USER: iteration
+          POSTGRES_PASSWORD: iteration-test-only
+        ports:
+          - 15438:5432
+        options: >-
+          --health-cmd "pg_isready -U iteration -d iteration_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      rabbitmq:
+        image: rabbitmq:4.1-management-alpine
+        ports:
+          - 15678:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      ITERATION_PG_URL: postgresql://iteration:iteration-test-only@127.0.0.1:15438/iteration_test
+      ITERATION_MQ_URL: amqp://guest:guest@127.0.0.1:15678/%2F
+      APP_ENV_FILE: /tmp/valuesee-test-absent.env
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
           cache: pip
-      - run: python -m pip install --upgrade "pip>=26.2"
-      - run: pip install -e ".[dev]"
+      - run: python -m pip install --upgrade "pip>=26.2" "setuptools>=84.1.0"
+      - run: pip install -c security-constraints.txt -e ".[dev]"
       - name: Verify installed package is independent of repository cwd
         working-directory: ${{ runner.temp }}
         run: python -c "from app.core.backup_verification import verify_backup; print(verify_backup.__module__)"
-      - run: python -m pytest -q tests
+      - run: python scripts/verify_iteration.py -q
       # This release gate catches invalid Python and undefined names. The
       # existing style backlog is tracked separately from release correctness.
       - run: ruff check app tests --select E9,F63,F7,F82 --no-cache
@@ -47,4 +70,4 @@ jobs:
         working-directory: web
       - run: npm audit --audit-level=high --registry=https://registry.npmjs.org
         working-directory: web
-      - run: python -m pip install pip-audit && python -m pip_audit --skip-editable
+      - run: python -m pip install -c security-constraints.txt pip-audit && python -m pip_audit --skip-editable

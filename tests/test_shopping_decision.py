@@ -227,3 +227,5 @@ def test_agents_cannot_override_rule_facts(monkeypatch):
     assert decision["agent_outputs"]["recommendation"]["best_index"] == 0
     assert "候选 1 规则到手价：1399.00" in decision["final_report"]
     assert decision["rule_facts"]["best_index"] == 0
+    assert "candidate 99" not in decision["final_report"]
+    assert "0.01" not in decision["final_report"]

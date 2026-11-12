@@ -727,7 +727,7 @@ def create_rag_store() -> SQLiteRagStore | PgVectorRagStore:
 
 def _config() -> dict[str, str]:
     root = Path(__file__).resolve().parents[2]
-    env_path = root / ".env"
+    env_path = Path(os.getenv("APP_ENV_FILE", str(root / ".env")))
     values: dict[str, str] = {}
     if env_path.exists():
         for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():

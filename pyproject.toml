@@ -17,8 +17,8 @@ dependencies = [
     "pika>=1.3.2",
     "boto3>=1.35.0",
     "cryptography>=44.0.0",
-    "Pillow>=10.4.0",
-    "pypdf>=6.16.1"
+    "Pillow>=13.0.0",
+    "pypdf>=6.21.4"
 ]
 
 [project.optional-dependencies]
@@ -35,7 +35,7 @@ vector = [
     "langchain-openai>=0.2.0"
 ]
 ocr = [
-    "Pillow>=10.4.0",
+    "Pillow>=13.0.0",
     "pytesseract>=0.3.13"
 ]
 
@@ -43,7 +43,7 @@ ocr = [
 valuesee-verify-backup = "app.core.backup_verification:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=84.1.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

@@ -14,6 +14,7 @@ from app.core.infrastructure import (
     MONITOR_QUEUE,
     MONITOR_RETRY_QUEUE,
     declare_monitor_queues,
+    publish_monitor_event,
 )
 from app.shopping.monitor_collector import collect_public_monitor_updates
 from app.shopping.store import shopping_store
@@ -31,6 +32,7 @@ def _stop(*_: object) -> None:
 
 
 def run_once() -> dict[str, int]:
+    shopping_store.dispatch_price_outbox(publish_monitor_event)
     collection = collect_public_monitor_updates(shopping_store)
     result = {**shopping_store.process_latest_snapshots(), **collection}
     logger.info(
@@ -53,6 +55,7 @@ def consume_events(handler: Callable[[dict[str, Any]], None], limit: int = 100) 
     connection = pika.BlockingConnection(pika.URLParameters(url))
     channel = connection.channel()
     declare_monitor_queues(channel)
+    channel.confirm_delivery()
     channel.basic_qos(prefetch_count=min(max(1, limit), 100))
     counts = {"consumed": 0, "retried": 0, "dead_lettered": 0}
     max_retries = max(0, int(os.getenv("VALUSee_QUEUE_MAX_RETRIES", "5")))
@@ -90,6 +93,7 @@ def consume_events(handler: Callable[[dict[str, Any]], None], limit: int = 100) 
                         headers=headers,
                         message_id=getattr(properties, "message_id", None),
                     ),
+                    mandatory=True,
                 )
                 channel.basic_ack(method.delivery_tag)
                 counts["retried" if route == MONITOR_RETRY_QUEUE else "dead_lettered"] += 1
@@ -98,10 +102,9 @@ def consume_events(handler: Callable[[dict[str, Any]], None], limit: int = 100) 
     return counts
 
 
-def handle_price_event(_: dict[str, Any]) -> None:
-    # Snapshot IDs are durable in the database. Processing all latest snapshots
-    # keeps delivery idempotent and lets the periodic scan recover missed events.
-    run_once()
+def handle_price_event(payload: dict[str, Any]) -> None:
+    shopping_store.process_price_snapshot(str(payload["snapshot_id"]))
+    shopping_store.dispatch_notification_outbox()
 
 
 def write_heartbeat() -> None:
@@ -118,8 +121,7 @@ def main() -> None:
     while running:
         try:
             queue_result = consume_events(handle_price_event)
-            if queue_result["consumed"] == 0:
-                run_once()
+            run_once()
             if queue_result["retried"] or queue_result["dead_lettered"]:
                 logger.warning("queue cycle result=%s", queue_result)
         except Exception:

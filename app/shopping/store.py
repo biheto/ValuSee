@@ -19,13 +19,16 @@ from app.auth.service import decrypt_user_secret, encrypt_user_secret
 from app.core.database import connect_database, is_integrity_error
 from app.core.paths import resolve_runtime_path
 from app.shopping.notifications import deliver_notification
+from app.shopping.price_events import PriceEventStore
+from app.shopping.price_policy import eligible_snapshot
 
 
-class ShoppingStore:
+class ShoppingStore(PriceEventStore):
     def __init__(self, db_path: str | Path = "data/valuesee.db"):
         self.db_path = resolve_runtime_path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self._init_price_events()
         self._risk_rules_lock = threading.Lock()
         self._risk_rule_buffers: list[tuple[dict[str, Any], ...]] = [tuple(), tuple()]
         self._active_risk_rule_buffer = 0
@@ -410,6 +413,8 @@ class ShoppingStore:
                 "selected_variant": str(product.get("selected_variant", "")),
                 "confirmation_status": str(product.get("observation_status", "requires_confirmation")),
                 "evidence": product.get("evidence") if isinstance(product.get("evidence"), dict) else {},
+                "visibility": "private",
+                "valid_until": str(product.get("valid_until") or ""),
             },
             "source": source, "captured_at": captured_at or utc_now_iso(),
         }
@@ -425,6 +430,8 @@ class ShoppingStore:
                  record["membership"], json.dumps(record["conditions"], ensure_ascii=False),
                  record["source"], record["captured_at"]),
             )
+            conn.execute("INSERT INTO shopping_price_outbox(snapshot_id,created_at) VALUES(?,?)",
+                         (record["snapshot_id"], record["captured_at"]))
             if len(prior) >= 3 and record["final_price"] > 0:
                 ordered = sorted(prior)
                 middle = len(ordered) // 2
@@ -458,23 +465,29 @@ class ShoppingStore:
             )
         return record
 
-    def price_history(self, product_url: str, user_id: str | None = None, limit: int = 365) -> dict[str, Any]:
+    def price_history(self, product_url: str, user_id: str | None = None, limit: int = 365, product: dict[str, Any] | None = None) -> dict[str, Any]:
         query = "SELECT * FROM shopping_price_snapshot WHERE product_url = ? AND NOT EXISTS (SELECT 1 FROM shopping_price_anomaly a WHERE a.snapshot_id=shopping_price_snapshot.snapshot_id AND a.status IN ('pending','dismissed'))"
         params: list[Any] = [product_url]
         if user_id:
             query += " AND user_id = ?"
             params.append(user_id)
-        query += " ORDER BY captured_at DESC LIMIT ?"
-        params.append(limit)
+        query += " ORDER BY captured_at DESC"
         with self._session() as conn:
             rows = conn.execute(query, tuple(params)).fetchall()
+        if product is None:
+            latest = next((dict(row) for row in rows if eligible_snapshot(dict(row), user_id)), None)
+            if latest:
+                conditions = json.loads(latest["conditions_json"])
+                product = {key: conditions.get(key, "") for key in ("sku", "selected_variant")}
+                product.update({key: latest[key] for key in ("region", "membership")})
         points = [
             {"snapshot_id": row["snapshot_id"], "final_price": row["final_price"],
              "price": row["price"], "source": row["source"], "region": row["region"],
              "membership": row["membership"], "conditions": json.loads(row["conditions_json"]),
              "captured_at": row["captured_at"]}
-            for row in rows
+            for row in rows if eligible_snapshot(dict(row), user_id, product)
         ]
+        points = points[:max(1, min(limit, 1000))]
         prices = [float(item["final_price"]) for item in points]
         current = prices[0] if prices else 0.0
         sorted_prices = sorted(prices)
@@ -488,44 +501,10 @@ class ShoppingStore:
         }
 
     def process_latest_snapshots(self) -> dict[str, int]:
-        processed = notifications = 0
-        for monitor in self.list_monitors():
-            if monitor["status"] not in {"watching", "target_reached"}:
-                continue
-            product_url = str(monitor["product"].get("url", ""))
-            if not product_url:
-                continue
-            with self._session() as conn:
-                snapshot = conn.execute(
-                    "SELECT * FROM shopping_price_snapshot WHERE product_url=? ORDER BY captured_at DESC LIMIT 1",
-                    (product_url,),
-                ).fetchone()
-                if not snapshot:
-                    continue
-                source = f"snapshot:{snapshot['snapshot_id']}"
-                duplicate = conn.execute(
-                    "SELECT 1 FROM shopping_price_check WHERE monitor_id=? AND source=?",
-                    (monitor["monitor_id"], source),
-                ).fetchone()
-            if duplicate:
-                continue
-            conditions = json.loads(snapshot["conditions_json"])
-            breakdown = {"page_price": snapshot["price"], **conditions, "final_price": snapshot["final_price"]}
-            check = self.record_price_check(
-                monitor_id=monitor["monitor_id"], breakdown=breakdown,
-                stock_status="in_stock", source=source,
-            )
-            processed += 1
-            if check["target_reached"]:
-                created = self.create_notification(
-                    user_id=monitor["user_id"], kind="price_reached",
-                    title=f"{monitor['product'].get('title', '关注商品')} 已到目标价",
-                    message=check["message"], idempotency_key=f"price:{monitor['monitor_id']}:{snapshot['snapshot_id']}",
-                )
-                notifications += 1 if created else 0
-                if created:
-                    self.record_business_event(monitor["user_id"], "monitor_target_reached", monitor["monitor_id"], idempotency_key=f"target:{monitor['monitor_id']}:{snapshot['snapshot_id']}")
-        return {"processed": processed, "notifications": notifications}
+        # Compatibility entrypoint: recover every unprocessed event, not just the latest price.
+        result = self.recover_price_events()
+        self.dispatch_notification_outbox()
+        return result
 
     def create_notification(self, *, user_id: str, kind: str, title: str, message: str, idempotency_key: str) -> dict[str, Any] | None:
         record = {"notification_id": f"note_{uuid4().hex}", "user_id": user_id, "kind": kind,
@@ -544,9 +523,10 @@ class ShoppingStore:
 
     def _record_notification_delivery(self, notification: dict[str, Any], result: str) -> dict[str, Any]:
         notification_id, user_id = str(notification["notification_id"]), str(notification["user_id"])
+        status = "retrying" if result.startswith("pending:") else "failed" if result == "audit_only" else "delivered"
         with self._session() as conn:
             row = conn.execute("SELECT COALESCE(MAX(attempt),0) AS attempt FROM shopping_notification_delivery WHERE notification_id=? AND user_id=?", (notification_id, user_id)).fetchone()
-            record = {"delivery_id": f"delivery_{uuid4().hex}", "notification_id": notification_id, "user_id": user_id, "attempt": int(row["attempt"]) + 1, "status": "failed" if result == "audit_only" else "delivered", "result": result, "created_at": utc_now_iso()}
+            record = {"delivery_id": f"delivery_{uuid4().hex}", "notification_id": notification_id, "user_id": user_id, "attempt": int(row["attempt"]) + 1, "status": status, "result": result, "created_at": utc_now_iso()}
             conn.execute("INSERT INTO shopping_notification_delivery(delivery_id,notification_id,user_id,attempt,status,result,created_at) VALUES(?,?,?,?,?,?,?)", tuple(record.values()))
         return record
 
@@ -648,6 +628,11 @@ class ShoppingStore:
                     record["last_message"],
                 ),
             )
+            conn.execute("INSERT INTO shopping_monitor_target(monitor_id,product_url) VALUES(?,?)",
+                         (monitor_id, str(product.get("url", ""))))
+            conn.execute("""UPDATE shopping_price_outbox SET processed_at=NULL WHERE snapshot_id IN
+                (SELECT snapshot_id FROM shopping_price_snapshot WHERE product_url=? AND user_id=?)""",
+                (str(product.get("url", "")), user_id))
         self.upsert_product_record(user_id, product)
         self.record_business_event(user_id, "monitor_created", monitor_id, idempotency_key=f"monitor:{monitor_id}")
         return record
@@ -1411,6 +1396,8 @@ class ShoppingStore:
         with self._session() as conn:
             conn.execute("UPDATE shopping_price_anomaly SET status=?,reviewed_by=?,review_note=?,reviewed_at=? WHERE anomaly_id=? AND status='pending'", (status, actor_id, note[:500], utc_now_iso(), anomaly_id))
             row = conn.execute("SELECT * FROM shopping_price_anomaly WHERE anomaly_id=?", (anomaly_id,)).fetchone()
+            if row and row["status"] == "accepted":
+                conn.execute("UPDATE shopping_price_outbox SET processed_at=NULL,published_at=NULL WHERE snapshot_id=?", (row["snapshot_id"],))
         return dict(row) if row else None
 
     def product_detail(self, user_id: str, product_ref: str) -> dict[str, Any] | None:
@@ -1431,7 +1418,7 @@ class ShoppingStore:
                 offers.append(item)
             elif candidate["family_key"] == row["family_key"] or (product.get("brand") and item.get("brand") == product.get("brand")):
                 alternatives.append(item)
-        history = self.price_history(str(product.get("url") or ""), user_id=user_id, limit=365) if str(product.get("url") or "").startswith(("http://", "https://")) else {"points": []}
+        history = self.price_history(str(product.get("url") or ""), user_id=user_id, limit=365, product=product) if str(product.get("url") or "").startswith(("http://", "https://")) else {"points": []}
         history["snapshots"] = history.get("points", [])
         review_evidence = _decode_json_columns(review, {"product_json": "product", "report_json": "report", "sources_json": "sources"}) if review else None
         with self._session() as conn:

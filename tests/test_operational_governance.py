@@ -92,7 +92,7 @@ def test_request_id_is_generated_or_preserved_without_echoing_unsafe_values():
 
 
 def test_prometheus_alert_rules_are_parseable_and_cover_core_failures():
-    document = yaml.safe_load(Path("ops/prometheus-alerts.yml").read_text(encoding="utf-8"))
+    document = yaml.safe_load((Path(__file__).resolve().parents[1] / "ops/prometheus-alerts.yml").read_text(encoding="utf-8"))
     alerts = {rule["alert"] for group in document["groups"] for rule in group["rules"]}
     assert {"ValuSeeApiHighErrorRate", "ValuSeeApiP95LatencyHigh", "ValuSeeDependencyUnavailable", "ValuSeeDeadLetterQueueNotEmpty"} <= alerts
 

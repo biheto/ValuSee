@@ -1,0 +1,47 @@
+# 可信决策与价格事件可靠性迭代 — 2026-11-12
+
+## 已实现
+
+1. 同款身份规则独立到 `identity.py`：品牌不再单独构成身份；SKU 限定平台；规格冲突优先；缺失关键证据返回 `uncertain`。
+2. `reporting.py` 校验精确 JSON 结构、候选编号及证据 ID。模型选择证据，程序渲染价格、同款、风险等事实；不可信自由文本不进入最终购买报告。
+3. `price_policy.py` 统一历史价格、商品详情及监控证据筛选：用户、SKU、版本、地区、会员资格、确认状态、异常状态和有效期。历史缺失确认状态的旧快照不会自动获得信任；需要重新确认。监控默认只使用 72 小时内的有效快照。
+4. `price_events.py` 负责事务 Outbox、按快照 ID 定向消费、数据库幂等收据、按事件补偿、通知投递租约。快照和 Outbox 同事务；检查结果、提醒、业务统计事件同事务。乱序事件不能覆盖较新的当前价格；中间低价事件不会因后续涨价而被全量“取最新”扫描覆盖。
+5. 重试／死信转发启用 Publisher Confirm 和 mandatory；确认转发前不 ACK 原消息。进程崩溃导致未 ACK 消息可以重投，重复投递不重复产生站内提醒。
+6. 外部通知失败不被站内成功掩盖，投递队列保留补偿机会。Webhook/SMTP 的“发送成功后、记录成功前崩溃”仍可能重投；外部接收方应使用 notification_id 幂等，不能宣称任意外部系统 exactly-once。
+7. 新增独立测试运行器、真实 PostgreSQL／RabbitMQ 集成验收与 CI；补齐报告注入、错误同款、跨用户价格、异常价、并发去重等回归。
+
+## 本地验收
+
+```powershell
+python -m pip install -c security-constraints.txt -e ".[dev]"
+python scripts/verify_iteration.py -q
+npm --prefix web ci
+npm --prefix web run build
+```
+
+测试运行器使用临时工作目录、独立数据库和不存在的 `APP_ENV_FILE`，无需读取开发者模型配置。Windows 可使用项目已安装依赖的 `.venv313/Scripts/python.exe`。
+
+真实依赖测试仅针对一次性容器（不要指向生产服务）：
+
+```powershell
+docker run --detach --rm --name valuesee-iteration-pg --publish 127.0.0.1:15438:5432 --env POSTGRES_DB=iteration_test --env POSTGRES_USER=iteration --env POSTGRES_PASSWORD=iteration-test-only pgvector/pgvector:pg17
+docker run --detach --rm --name valuesee-iteration-mq --publish 127.0.0.1:15678:5672 rabbitmq:4.1-management-alpine
+$env:ITERATION_PG_URL='postgresql://iteration:iteration-test-only@127.0.0.1:15438/iteration_test'
+$env:ITERATION_MQ_URL='amqp://guest:guest@127.0.0.1:15678/%2F'
+python scripts/verify_iteration.py -q
+docker stop valuesee-iteration-pg valuesee-iteration-mq
+```
+
+测试主动限制 RabbitMQ 主机和端口，仅清理上述测试 Broker 的队列。PostgreSQL 用例使用唯一业务 ID，并验证事务回滚与四线程重复消费。
+
+浏览器测试支持 `E2E_API_PORT`、`E2E_WEB_PORT`、`PYTHON_BIN`、`VALUSee_DATA_DIR`、`VALUSee_SQLITE_PATH`，可避开已有本地服务。通过 `APP_ENV_FILE` 禁用本机模型配置；CI 使用独立环境。
+
+## 验收记录与边界
+
+- 最终完整后端验收：205 项通过，包含真实 PostgreSQL／RabbitMQ、外部通知失败补偿和并发乱序价格事件用例。
+- 浏览器回归：34 项通过、14 项按原有桌面／移动端分工条件跳过。
+- TypeScript/Vite 生产构建通过；现有主包大小警告不影响构建。
+- 正确性 lint 通过；依赖安全更新后 npm audit、pip-audit 均未发现已知漏洞，`pip check` 无依赖冲突。
+- GitHub Actions 已加入隔离的真实数据库、消息队列和验收命令。
+
+Outbox 等表为增量创建，旧监控目标进行回填，不删除历史业务数据。上线仍应先备份数据库、在预发布环境验证，并观察未处理事件和通知投递积压。默认不跨用户共享私有优惠；本轮没有开放匿名价格发布或新增自动下单能力。真实模型效果和真实电商页面采集覆盖率不由这些离线测试代替。

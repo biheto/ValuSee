@@ -837,7 +837,7 @@ def confirm_extension_capture(capture_id: str, request: ShoppingExtensionConfirm
             region=str(confirmed_product.get("region") or "unknown"),
             membership=str(confirmed_product.get("membership") or "unknown"),
         )
-        publish_monitor_event({"type": "price_snapshot", "snapshot_id": snapshot["snapshot_id"]})
+        shopping_store.dispatch_price_outbox(publish_monitor_event)
     return ShoppingExtensionCaptureResponse(**record)
 
 

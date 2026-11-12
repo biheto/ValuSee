@@ -19,7 +19,7 @@ from app.persistence.sqlite_store import task_store
 class LLMProvider:
     def __init__(self):
         self.project_root = Path(__file__).resolve().parents[2]
-        self.env_path = self.project_root / ".env"
+        self.env_path = Path(os.getenv("APP_ENV_FILE", str(self.project_root / ".env")))
         self.default_model = "gpt-5.6-sol"
         self._user_config_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("valuesee_user_llm_config", default=None)
         self.known_agents = [

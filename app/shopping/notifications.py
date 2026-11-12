@@ -57,6 +57,18 @@ def _is_quiet_time(preferences: dict[str, object], now: datetime | None = None) 
     return start <= current < end if start < end else current >= start or current < end
 
 
+def delivery_retry_required(notification: dict, result: str, preferences: dict) -> bool:
+    """An in-app success must not mask failure of a configured external channel."""
+    delivered = set(result.split("+"))
+    if os.getenv("VALUSee_NOTIFICATION_WEBHOOK_URL", "").strip() and "webhook" not in delivered:
+        return True
+    if preferences.get("email_enabled", True) and os.getenv("VALUSee_SMTP_HOST", "").strip() and "email" not in delivered:
+        from app.auth.service import auth_store
+        user = auth_store.get_user(str(notification["user_id"]))
+        return bool(user and user.get("email"))
+    return False
+
+
 def _deliver_email(notification: dict[str, object]) -> bool:
     try:
         from app.auth.service import auth_store
