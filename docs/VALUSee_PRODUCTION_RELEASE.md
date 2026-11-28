@@ -45,9 +45,7 @@ The Web client is also installable as a PWA. Its offline shell contains no priva
 
 ## Vercel Web Deployment
 
-The `valu-see` Vercel project is connected to `github.com/biheto/ValuSee` with `web/` as its Root Directory. Pushes to `main` create production deployments; pull requests and other branches create isolated previews. Vercel serves only the Vite Web/PWA build. FastAPI, the monitor worker, PostgreSQL, Redis, RabbitMQ and object storage remain on the long-running Docker host.
-
-An optional `valuesee-api` Vercel project can use `api/index.py` for lightweight preview/API validation. It is not a replacement for the Docker backend: Vercel functions have no durable local filesystem and do not run the monitor worker. Do not place production `DATABASE_URL`, queue, or object-storage state on SQLite or `/tmp`.
+Production uses two Vercel projects linked to `biheto/ValuSee`. The `valu-see` project builds the Vite app from `web/` and serves `valusee.com`. The `valuesee-api` project builds the FastAPI entry point in `api/index.py` from the repository root. A push to `main` triggers separate builds. Check the commit SHA on both production deployments, then verify the storefront, same-origin API requests and the API's `/ready` response.
 
 For a Vercel API preview, configure `APP_ENV=preview`, `VALUSee_SQLITE_PATH=/tmp/valuesee.db`, explicit `ALLOWED_HOSTS` and `ALLOWED_ORIGINS`, then deploy from the repository root. Mutable files automatically use `/tmp/valuesee` when `VERCEL=1`; this prevents read-only filesystem failures but does not make those files durable. A production API must set an external PostgreSQL `DATABASE_URL` and S3-compatible storage. Set `S3_BUCKET` to enable S3 mode, plus `S3_REGION` and credentials (or an attached IAM role); use `S3_ENDPOINT_URL` only for non-AWS providers such as MinIO. Keep `S3_BUCKET` unset when intentionally using ephemeral preview storage.
 

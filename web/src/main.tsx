@@ -1,9 +1,13 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { App } from './App';
-import { AdminConsole } from './AdminConsole';
-import { AuthPage } from './AuthPage';
+const App = React.lazy(() => import('./App').then(module => ({ default: module.App })));
+const AdminConsole = React.lazy(() => import('./AdminConsole').then(module => ({ default: module.AdminConsole })));
+const AuthPage = React.lazy(() => import('./AuthPage').then(module => ({ default: module.AuthPage })));
 import './styles.css';
+import './storefront.css';
+import './shoppingWorkspaces.css';
+import './shoppingLibrary.css';
+import './shoppingAccount.css';
 
 class AppErrorBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
   state = { failed: false };
@@ -12,15 +16,15 @@ class AppErrorBoundary extends React.Component<React.PropsWithChildren, { failed
   render() { return this.state.failed ? <main className="fatal-error" role="alert"><strong>页面暂时无法显示</strong><p>你的数据没有丢失，请刷新页面后重试。</p><button onClick={() => window.location.reload()}>重新加载</button></main> : this.props.children; }
 }
 
-const path = window.location.pathname;
-const accountRoute = path.startsWith('/login') || path.startsWith('/register') ||
+const path = window.location.pathname.replace(/\/+$/, '') || '/';
+const accountRoute = path === '/login' || path === '/register' ||
   (path === '/' && new URLSearchParams(window.location.search).has('reset_token'));
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <AppErrorBoundary>
+    <AppErrorBoundary><React.Suspense fallback={<main role="status">正在打开 ValuSee…</main>}>
       {path.startsWith('/admin') ? <AdminConsole /> : accountRoute ? <AuthPage /> : <App />}
-    </AppErrorBoundary>
+    </React.Suspense></AppErrorBoundary>
   </React.StrictMode>,
 );
 

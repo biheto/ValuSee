@@ -1,0 +1,80 @@
+/* The account pages use the same paper ground and orange actions as the shopping home. */
+.market-auth { display:block; min-height:100dvh; padding:0 max(20px,calc((100vw - 1080px)/2)) 40px; background:#f7f5f2; color:#302821; }
+.auth-mast { display:flex; align-items:center; justify-content:space-between; height:72px; }
+.auth-home { display:flex; align-items:center; gap:9px; font-weight:700; color:#322820; text-decoration:none; font-size:22px; }
+.auth-home img { width:34px; height:34px; border-radius:8px; }
+.market-auth .auth-back { position:static; padding:0; border:none; background:transparent; box-shadow:none; color:#655649; }
+.auth-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(330px,.87fr); align-items:stretch; margin:clamp(12px,4vh,50px) auto; border-radius:16px; overflow:hidden; background:white; border:1px solid #e7ddd4; }
+.auth-photo { position:relative; min-height:420px; overflow:hidden; display:grid; grid-template-rows:minmax(0,1fr) auto; background:#eadfce; }
+.auth-photo img { width:100%; height:100%; min-height:0; object-fit:cover; position:absolute; inset:0; }
+.auth-photo div { grid-row:2; position:relative; background:#493626; color:white; padding:24px 32px; }
+.auth-photo strong,.auth-photo span { display:block; }
+.auth-photo strong { font-size:clamp(22px,2vw,30px); }
+.auth-photo span { font-size:14px; margin-top:5px; color:#f5deca; }
+.market-auth .auth-card { width:100%; padding:clamp(24px,3vw,46px); border:0; box-shadow:none; }
+.market-auth .auth-card-head { text-align:left; }
+.market-auth .auth-card-head h1,.market-auth .auth-field,.market-auth .auth-code-field,.market-auth .character-captcha-head span { color:#392c22; }
+.market-auth .auth-card-head p,.market-auth .auth-field svg { color:#735f50; }
+.market-auth .auth-field div,.market-auth .auth-code-field div,.market-auth .character-captcha { background:#faf8f5; border-color:#e2d9d0; }
+.market-auth .auth-field div:focus-within,.market-auth .auth-code-field div:focus-within { outline:2px solid #a74017; outline-offset:1px; }
+.market-auth .auth-submit,.market-auth .auth-code-field button { background:#b03d14; box-shadow:none; }
+.market-auth .auth-switch button { color:#923811; min-height:36px; }
+.market-auth .character-captcha-row { grid-template-columns:minmax(0,1fr) 44px; }
+.market-auth .character-captcha-row img { height:62px; object-fit:contain; background:#f2eee9; }
+.market-auth .character-captcha-row button { width:44px; height:44px; background:#f2e7da; }
+.auth-form .auth-notice { font-size:14px; }
+.buyer-layout { display:grid; grid-template-columns:minmax(148px,210px) minmax(0,720px); gap:16px; align-items:start; }
+.buyer-nav { display:grid; gap:5px; }
+.buyer-nav button,.market-account-menu button { display:flex; align-items:center; gap:10px; text-align:left; padding:11px 12px; min-height:44px; border-radius:8px; background:transparent; color:#524437; font-weight:600; }
+.buyer-nav button[aria-pressed=true] { background:#fff0e4; color:#96370f; }
+.buyer-form { padding:clamp(18px,3vw,32px); }
+.buyer-form h2 { margin:0 0 20px; }
+.buyer-form fieldset { display:grid; gap:16px; padding:0; border:0; margin:0; min-width:0; }
+.buyer-form label { display:grid; gap:7px; color:#44342a; font-weight:600; font-size:14px; }
+.buyer-form input,.buyer-form select { min-width:0; width:100%; min-height:42px; }
+.buyer-form label.buyer-toggle { display:flex; justify-content:space-between; align-items:center; min-height:40px; }
+.buyer-form .buyer-toggle input { width:18px; min-height:18px; accent-color:#ae3d12; }
+.buyer-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+.buyer-form small,.buyer-form p { color:#71604f; margin:0; }
+.buyer-form .service-feedback { margin-top:12px; }
+.market-account-menu { width:min(92vw,320px); padding:20px; border:1px solid #e5d7c9; border-radius:14px; color:#392d24; }
+.market-account-menu::backdrop { background:#33231766; }
+.market-account-menu div { display:flex; align-items:center; justify-content:space-between; }
+.market-account-menu h2 { font-size:20px; }
+.market-account-menu > button { width:100%; }
+.market-account-menu button:hover { background:#fff0e4; }
+.account-service .panel { background:white; border:1px solid #e6ddd4; box-shadow:none; border-radius:12px; }
+.account-service .primary-button { background:#ad3b12; }
+.guide-workspace .guide-greeting { width:min(760px,100%); background:white; border:0; margin:0 auto; }
+.guide-workspace .guide-services { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.guide-workspace .guide-services button { position:relative; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; padding:0 10px 12px; overflow:hidden; border-color:#e9dfd5; background:#fffaf5; }
+.guide-services button img { grid-column:1/-1; width:calc(100% + 20px); max-width:none; margin-inline:-10px; aspect-ratio:1.95; object-fit:cover; }
+.guide-workspace .copilot-thread-rail { background:#fffaf6; }
+.guide-workspace .copilot-composer { background:#fff; border-color:#decdbd; box-shadow:none; }
+.guide-workspace .copilot-stream { background:white; }
+@media(max-width:720px) {
+ .market-auth { padding:0 16px 20px; }
+ .auth-mast { height:52px; }
+ .auth-layout { display:block; max-width:480px; margin:8px auto; }
+ .auth-photo { display:none; }
+ .market-auth .auth-card { padding:22px 18px; }
+ .auth-form { margin-top:16px; gap:10px; }
+ .buyer-layout { grid-template-columns:1fr; }
+ .buyer-nav { grid-template-columns:repeat(3,minmax(0,1fr)); padding:6px; }
+ .buyer-nav button { justify-content:center; gap:5px; padding:8px 2px; }
+ .guide-workspace .guide-services button { gap:5px; padding-inline:5px; padding-bottom:7px; display:flex; flex-direction:column; }
+ .guide-services button img { width:calc(100% + 10px); margin-inline:-5px; aspect-ratio:1.5; }
+ .guide-services button svg { display:none; }
+ .guide-workspace .guide-greeting { padding:12px 4px; }
+}
+
+.market-auth { justify-items:stretch; }
+.market-auth .auth-layout,.market-auth .auth-mast { width:100%; }
+.market-auth .character-captcha-head small,.market-auth .auth-field em { color:#715f51; }
+.auth-mfa summary { cursor:pointer; color:#71452e; font-size:13px; }
+.auth-mfa[open] .auth-field { margin-top:10px; }
+
+.guide-restore { padding:8px 12px; border-radius:8px; background:#fff0e4; color:#893211; }
+
+.guide-login-notice { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border-radius:8px; color:#693817; background:#fff3e7; font-size:14px; }
+.guide-login-notice button { flex:none; padding:8px; color:#923811; background:transparent; font-weight:600; }

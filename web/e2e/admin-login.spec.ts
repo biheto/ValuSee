@@ -1,3 +1,4 @@
+import { readCaptcha } from './captcha';
 import { expect, test } from '@playwright/test';
 
 test('admin login submits the captcha and renders API errors as readable text', async ({ page }) => {
@@ -5,7 +6,7 @@ test('admin login submits the captcha and renders API errors as readable text', 
   const captchaResponsePromise = page.waitForResponse((response) => response.url().includes('/api/v1/auth/captcha'));
 
   await page.goto('/admin');
-  const captcha = await (await captchaResponsePromise).json() as { code: string };
+  const captcha = await readCaptcha(page, captchaResponsePromise);
 
   await page.getByLabel('管理员邮箱').fill('missing-admin@example.com');
   await page.getByLabel('密码', { exact: true }).fill('invalid-password');

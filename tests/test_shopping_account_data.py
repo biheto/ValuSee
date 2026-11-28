@@ -92,7 +92,7 @@ def test_monitor_update_and_delete_require_owner():
 def test_user_llm_config_is_masked_encrypted_and_deleted():
     with TemporaryDirectory() as tmp:
         store = ShoppingStore(Path(tmp) / "llm.db")
-        saved = store.save_llm_config("u1", {"api_key": "sk-user-secret", "base_url": "https://congee.pro", "model": "gpt-5.5", "vision_model": "gpt-5.5", "wire_api": "responses"})
+        saved = store.save_llm_config("u1", {"api_key": "sk-user-secret", "base_url": "https://8.8.8.8", "model": "gpt-5.5", "vision_model": "gpt-5.5", "wire_api": "responses"})
         assert "api_key" not in saved
         assert saved["api_key_hint"] == "...cret"
         assert store.get_llm_config("u1", include_secret=True)["api_key"] == "sk-user-secret"
@@ -107,7 +107,7 @@ def test_user_llm_config_is_masked_encrypted_and_deleted():
 def test_saving_user_llm_config_requires_a_new_connection_test():
     with TemporaryDirectory() as tmp:
         store = ShoppingStore(Path(tmp) / "llm-test-state.db")
-        payload = {"api_key": "sk-user-secret", "base_url": "https://api.openai.com/v1", "model": "gpt-5", "vision_model": "gpt-5", "wire_api": "responses"}
+        payload = {"api_key": "sk-user-secret", "base_url": "https://8.8.8.8/v1", "model": "gpt-5", "vision_model": "gpt-5", "wire_api": "responses"}
         store.save_llm_config("u1", payload)
         tested = store.save_llm_test_result("u1", "ok")
         assert tested["last_test_status"] == "ok"

@@ -17,7 +17,7 @@ test('switching from a saved session uses the current login challenge and return
   } }));
   await page.goto('/?view=account');
   await page.getByRole('button', { name: /管理登录/ }).click();
-  await page.getByRole('button', { name: '切换账户' }).click();
+  await page.getByRole('button', { name: '切换账户', exact: true }).click();
   await expect(page).toHaveURL(/\/login\?/);
   await expect.poll(() => challenges).toBe(1);
   await page.getByRole('button', { name: '忘记密码' }).click();

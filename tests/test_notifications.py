@@ -1,4 +1,7 @@
+import json
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from app.shopping.notifications import deliver_notification
 
@@ -40,3 +43,44 @@ def test_quiet_hours_defer_external_delivery():
         )
     assert delivery == "in_app+quiet_deferred"
     email.assert_not_called()
+
+
+@pytest.mark.parametrize(("status", "receipt", "accepted"), [
+    (200, {"id": "resend-test-id"}, True),
+    (200, {}, False),
+    (302, {}, False),
+    (422, {"message": "sender unavailable"}, False),
+])
+def test_resend_delivery_requires_an_accepted_message(status, receipt, accepted, monkeypatch):
+    from app.shopping import notifications
+
+    monkeypatch.setenv("RESEND_API_KEY", "synthetic-mail-key")
+    monkeypatch.setenv("RESEND_FROM", "ValuSee <shop@example.com>")
+    monkeypatch.delenv("VALUSee_EMAIL_TRANSPORT", raising=False)
+    with patch.object(notifications, "HTTPSConnection") as connection:
+        client = connection.return_value
+        response = client.getresponse.return_value.__enter__.return_value
+        response.status = status
+        response.read.return_value = json.dumps(receipt).encode()
+        assert not notifications.local_email_preview()
+        assert notifications.send_transactional_email("buyer@example.com", "验证码", "测试正文") is accepted
+        connection.assert_called_once_with("api.resend.com", timeout=8)
+        request = client.request.call_args
+        assert request.args == ("POST", "/emails")
+        assert request.kwargs["headers"]["Authorization"] == "Bearer synthetic-mail-key"
+        assert json.loads(request.kwargs["body"]) == {
+            "from": "ValuSee <shop@example.com>", "to": ["buyer@example.com"], "subject": "验证码", "text": "测试正文",
+        }
+        client.close.assert_called_once()
+
+
+def test_partial_resend_configuration_fails_without_sending_or_preview(monkeypatch):
+    from app.shopping import notifications
+
+    monkeypatch.setenv("RESEND_FROM", "shop@example.com")
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.delenv("VALUSee_EMAIL_TRANSPORT", raising=False)
+    with patch.object(notifications, "HTTPSConnection") as connect:
+        assert not notifications.local_email_preview()
+        assert not notifications.send_transactional_email("buyer@example.com", "通知", "正文")
+        connect.assert_not_called()

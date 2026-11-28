@@ -146,3 +146,26 @@ def test_password_reset_confirmation_mismatch_does_not_consume_link(monkeypatch,
     )
     assert completed.status_code == 200
     assert store.authenticate("reset@example.com", "new-password") is not None
+
+
+def test_configured_smtp_failure_is_reported_and_new_mail_can_be_requested(monkeypatch, tmp_path: Path) -> None:
+    store = AuthStore(tmp_path / "mail.db")
+    user = store.register("buyer@example.com", "test-password", "Buyer")
+    token = store.create_session(user["user_id"], "browser", "")
+    monkeypatch.setattr("app.api.routes.auth_store", store)
+    monkeypatch.setattr("app.api.routes._request_user", lambda _: user["user_id"])
+    monkeypatch.setenv("VALUSee_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("VALUSee_EMAIL_TRANSPORT", "smtp")
+    monkeypatch.setattr("app.api.routes.send_transactional_email", lambda *_: False)
+    client = TestClient(app)
+    assert client.post("/api/v1/auth/register/code/request", json={"email":"new@example.com"}).status_code == 503
+    assert client.post("/api/v1/auth/email/verify/request", headers={"Authorization": f"Bearer {token}"}).status_code == 503
+    assert client.post("/api/v1/auth/password/reset/request", json={"email":user["email"]}).status_code == 503
+    with store._session() as conn:
+        assert conn.execute("SELECT 1 FROM valuesee_auth_token").fetchone() is None
+
+    monkeypatch.setattr("app.api.routes.send_transactional_email", lambda *_: True)
+    response = client.post("/api/v1/auth/register/code/request", json={"email":"new@example.com"})
+    assert response.status_code == 200
+    assert "verification_code" not in response.json()
+    assert "reset_token" not in client.post("/api/v1/auth/password/reset/request", json={"email":user["email"]}).json()

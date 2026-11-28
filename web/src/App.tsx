@@ -1,10 +1,15 @@
-import { ArrowLeft, Bell, Camera, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, Compass, Crown, Clock3, FileText, Download, GripVertical, ImageDown, ListFilter, Printer, ExternalLink, MessageSquareWarning, Pause, Paperclip, Play, Save, Settings, History, Heart, Link2, LifeBuoy, LogOut, Loader2, Plus, Receipt, Search, Share2, MessageSquare, ShieldCheck, ShoppingBag, Sparkles, Trash2, Upload, Users, UserRound } from "lucide-react";
+import { SettingsPanel, type ShoppingProfile, type NotificationPreference, type UserLLMConfig } from "./ShoppingSettings";
+import { useShoppingAction } from "./useShoppingAction";
+import { ArrowLeft, Bell, Camera, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, Compass, Crown, Clock3, FileText, Download, GripVertical, ImageDown, ListFilter, Printer, ExternalLink, MessageSquareWarning, Save, Settings, History, Heart, Link2, LifeBuoy, LogOut, Loader2, Plus, Receipt, Search, Share2, MessageSquare, ShieldCheck, ShoppingBag, Sparkles, Trash2, Upload, Users, UserRound } from "lucide-react";
 import { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
-import { BrandMark, BrandWordmark, ValueMascot } from "./BrandArt";
-import { AccountHome, CommerceSearchResponse, ConsumerNotification, ConsumerProduct, ContentDetailPage, CopilotChatResponse, Dashboard, DiscoverPage, FloatingNotifications, MessagesPage, MobileNav, ProductDetail, SavedGroup, SavedItem, SavedPage, SharedDecisionPage } from "./ConsumerHub";
+import { BrandMark } from "./BrandArt";
+import { AccountHome, CommerceSearchResponse, ConsumerNotification, ConsumerProduct, ContentDetailPage, CopilotChatResponse, Dashboard, DiscoverPage, FloatingNotifications, MobileNav, SavedGroup, SavedItem, SharedDecisionPage } from "./ConsumerHub";
+import { SavedPage, MessagesPage } from "./ShoppingLibrary";
+import { ProductDetail } from "./ProductDetail";
 import { ShoppingCopilotPage } from "./ShoppingCopilot";
 import { MarkdownContent } from "./MarkdownContent";
-import { formatApiError } from "./apiError";
+import { date, money, request, RequestFailure } from "./shoppingClient";
+import { PurchaseCenter, SavingsCenter, type Monitor, type Purchase } from "./ShoppingCenters";
 import { apiUrl } from "./runtime";
 
 type Product = ConsumerProduct;
@@ -118,50 +123,6 @@ type ShoppingOrchestration = {
   progress: Array<{ step: string; status: string; detail: string }>;
   interface_contracts?: Record<string, unknown>;
 };
-type Monitor = {
-  monitor_id: string;
-  status: string;
-  target_price: number;
-  current_final_price: number;
-  product: Product;
-  expires_at: string;
-  last_message: string;
-  group_name?: string;
-  frequency?: string;
-};
-type Purchase = {
-  purchase_id: string;
-  product: Product;
-  paid_price: number;
-  platform: string;
-  store_name: string;
-  purchased_at: string;
-  price_protection_deadline?: string;
-  return_deadline?: string;
-  warranty_deadline?: string;
-  status: string;
-  reminders: Array<{ kind: string; deadline: string; label: string }>;
-  notes: string;
-};
-type SupportTicket = {
-  ticket_id: string;
-  purchase_id?: string;
-  category: string;
-  subject: string;
-  status: string;
-  updated_at: string;
-  sla_due_at?: string;
-  first_response_at?: string;
-  closed_at?: string;
-  satisfaction?: number;
-  assigned_to?: string;
-  messages?: Array<{
-    message_id: string;
-    actor_role: string;
-    content: string;
-    created_at: string;
-  }>;
-};
 type Capture = {
   capture_id: string;
   status: string;
@@ -183,31 +144,6 @@ type SavedComparison = {
   name: string;
   products: Product[];
   updated_at: string;
-};
-type ShoppingProfile = {
-  budget: number;
-  devices: string[];
-  brand_preferences: string[];
-  sensitivities: string[];
-  acceptable_risk: string;
-};
-type NotificationPreference = {
-  email_enabled: boolean;
-  in_app_enabled: boolean;
-  quiet_start: string | null;
-  quiet_end: string | null;
-};
-type UserLLMConfig = {
-  configured: boolean;
-  enabled: boolean;
-  api_key_hint?: string | null;
-  base_url: string;
-  model: string;
-  vision_model: string;
-  wire_api: "responses" | "chat_completions" | string;
-  last_test_status?: string | null;
-  last_test_at?: string | null;
-  last_test_error?: string | null;
 };
 type View = "discover" | "copilot" | "analyze" | "monitors" | "purchases" | "saved" | "messages" | "account" | "profile" | "history" | "family" | "settings" | "security" | "membership";
 type AnalyzeTab = "overview" | "products" | "compare" | "report" | "capture";
@@ -300,25 +236,6 @@ function hasRecognizedProduct(product: Product): boolean {
   return meaningfulTitle && (product.price > 0 || Boolean(product.brand || product.model || product.sku || meaningfulSpecs));
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers);
-  const token = localStorage.getItem("valuesee-token");
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  const response = await fetch(apiUrl(path), { ...init, headers });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(formatApiError(body.detail, `请求失败（${response.status}）`));
-  }
-  return response.json();
-}
-const money = (value: number) => `¥${Number(value || 0).toFixed(0)}`;
-const date = (value?: string) =>
-  value
-    ? new Date(value).toLocaleDateString("zh-CN", {
-        month: "short",
-        day: "numeric",
-      })
-    : "未设置";
 const riskLabel: Record<string, string> = {
   low: "低风险",
   medium: "中风险",
@@ -372,21 +289,38 @@ function isSameCandidate(left: Product, right: Product) {
   return Boolean(leftUrl && rightUrl && leftUrl === rightUrl);
 }
 
+function savedKey(product: Product, ref: string) {
+  const variant = [product.brand, product.model, product.sku].map(value => value || "").join(":");
+  return product.url || (variant !== "::" ? variant : ref || JSON.stringify([product.title, product.platform]));
+}
+
+function locationView(): View {
+  const supported: View[] = ["discover", "copilot", "analyze", "monitors", "purchases", "saved", "messages", "account", "profile", "history", "family", "settings", "security", "membership"];
+  const value = new URLSearchParams(window.location.search).get("view") || window.history.state?.productOrigin;
+  return supported.includes(value as View) ? value as View : "discover";
+}
+function locationSupport() {
+  const params = new URLSearchParams(window.location.search);
+  return params.get("view") === "purchases" && params.get("section") === "support" ? params.get("ticket") || "" : null;
+}
+
 export function App() {
   const [draftOwner, setDraftOwner] = useState(currentDraftOwner);
   const initialDraft = useRef(readShoppingDraft(draftOwner));
   const loadedDraftOwner = useRef(draftOwner);
   const skipDraftSave = useRef(true);
-  const [view, setView] = useState<View>(() => {
-    const requested = new URLSearchParams(window.location.search).get("view");
-    const valid: View[] = ["discover", "copilot", "analyze", "monitors", "purchases", "saved", "messages", "account", "profile", "history", "family", "settings", "security", "membership"];
-    return valid.includes(requested as View) ? (requested as View) : "discover";
-  });
-  const [analyzeTab, setAnalyzeTab] = useState<AnalyzeTab>("overview");
+  const [view, setView] = useState<View>(locationView);
+  const [supportTarget, setSupportTarget] = useState<string | null>(locationSupport);
+  const [previewMessage, setPreviewMessage] = useState("");
+  const guideEntry = useRef("");
+  const [entryFrom, setEntryFrom] = useState<"monitors" | "purchases" | null>(null);
+  useEffect(() => {
+    if (view !== "analyze") setEntryFrom(null);
+  }, [view]);
+  const [analyzeTab, setAnalyzeTab] = useState<AnalyzeTab>(() => { const tab = new URLSearchParams(location.search).get("tab"); return tab === "capture" || tab === "products" ? tab : "overview"; });
   const [goal, setGoal] = useState(initialDraft.current?.goal || "想买一副适合 iPhone 的降噪耳机，预算 1800 元以内");
   const [budget, setBudget] = useState(initialDraft.current?.budget ?? 1800);
   const [products, setProducts] = useState<Product[]>(initialDraft.current?.products || []);
-  const [result, setResult] = useState<Decision | null>(null);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [captures, setCaptures] = useState<Capture[]>([]);
@@ -470,7 +404,8 @@ export function App() {
   const [monitorProduct, setMonitorProduct] = useState(0);
   const [targetPrice, setTargetPrice] = useState(1300);
   const [purchaseProduct, setPurchaseProduct] = useState(0);
-  const [paidPrice, setPaidPrice] = useState(0);
+  const [paidPrice, setPaidPrice] = useState<string | null>(null);
+  const modelSettings = useRef(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountName, setAccountName] = useState(localStorage.getItem("valuesee-account-name") || "本地账户");
   const [navigationVariant, setNavigationVariant] = useState("control");
@@ -524,27 +459,67 @@ export function App() {
     setNavigationCollapsed((value) => !value);
   }
 
+  useEffect(() => { if (view !== "settings") modelSettings.current = false; }, [view]);
+  const refreshSequence = useRef(0);
+  const [recordsError, setRecordsError] = useState("");
+  const [libraryStatus, setLibraryStatus] = useState<Record<string, "ready" | "login" | "error">>({});
   const refreshRecords = async () => {
-    try {
-      const [m, p, c, n, savedReports, savedComparisons, savedProfile, preferences, saved, overview, groups, userModel] = await Promise.all([request<Monitor[]>("/api/v1/shopping/monitors"), request<Purchase[]>("/api/v1/shopping/purchases"), request<Capture[]>("/api/v1/shopping/extension/captures"), request<Notification[]>("/api/v1/shopping/notifications"), request<SavedReport[]>("/api/v1/shopping/reports"), request<SavedComparison[]>("/api/v1/shopping/comparisons"), request<{ profile: Partial<ShoppingProfile> }>("/api/v1/shopping/profile"), request<NotificationPreference>("/api/v1/shopping/notification-preferences"), request<SavedItem[]>("/api/v1/shopping/saved"), request<Dashboard>("/api/v1/shopping/dashboard"), request<{ groups: SavedGroup[] }>("/api/v1/shopping/saved-groups"), request<UserLLMConfig>("/api/v1/shopping/llm-config")]);
-      setMonitors(m);
-      setPurchases(p);
-      setCaptures(c.filter((item) => item.status === "pending_confirmation"));
-      setNotifications(n);
-      setReports(savedReports);
-      setComparisons(savedComparisons);
-      setNotificationPreference(preferences);
-      setSavedItems(saved);
-      setDashboard(overview);
-      setSavedGroups(groups.groups);
-      setLlmConfig(userModel);
-      if (Object.keys(savedProfile.profile || {}).length) {
-        setProfile((current) => ({ ...current, ...savedProfile.profile }));
-        setBudget(Number(savedProfile.profile.budget || 1800));
+    const sequence = ++refreshSequence.current;
+    const owner = currentDraftOwner();
+    const failures: string[] = [];
+    const tracked = ["saved", "notifications", "profile", "notification-preferences", "llm-config"];
+    async function load<T>(path: string, label: string, apply: (data: T) => void) {
+      try {
+        const options = { signal: AbortSignal.timeout(15000) };
+        const url = "/api/v1/shopping/" + path;
+        let data: T = await request<T>(url, options);
+        const size = path === "saved" ? 200 : path === "notifications" ? 100 : 0;
+        if (size && Array.isArray(data) && data.length === size) {
+          const identity = (row: { saved_id?: string; notification_id?: string }) => row.saved_id ?? row.notification_id;
+          const unique = new Map(data.map(row => [identity(row), row]));
+          for (let offset = size; sequence === refreshSequence.current && owner === currentDraftOwner(); offset += size) {
+            const next = await request<typeof data>(url + "?offset=" + offset, options);
+            const previousSize = unique.size;
+            for (const row of next) unique.set(identity(row), row);
+            if (next.length < size || unique.size === previousSize) break;
+          }
+          data = Array.from(unique.values()) as T;
+        }
+        if (sequence === refreshSequence.current && owner === currentDraftOwner()) {
+          apply(data);
+          if (tracked.includes(path))
+            setLibraryStatus(old => old[path] === "ready" ? old : { ...old, [path]: "ready" });
+        }
+      } catch (err) {
+        failures.push(label);
+        if (tracked.includes(path) && sequence === refreshSequence.current && owner === currentDraftOwner()) {
+          const state = err instanceof RequestFailure && err.status === 401 ? "login" : "error";
+          setLibraryStatus(old => old[path] === "ready" && state === "error" && ["profile", "notification-preferences", "llm-config"].includes(path)
+            ? old : { ...old, [path]: state });
+          if (state === "login") {
+            if (path === "saved") { setSavedItems([]); setSavedGroups([]); } else if (path === "notifications") setNotifications([]);
+          }
+        }
       }
-    } catch {
-      /* backend may be offline while the static preview is open */
     }
+    await Promise.all([
+      load<Monitor[]>("monitors", "价格监控", setMonitors),
+      load<Purchase[]>("purchases", "购买记录", setPurchases),
+      load<Capture[]>("extension/captures", "采集", rows => setCaptures(rows.filter(item => item.status === "pending_confirmation"))),
+      load<Notification[]>("notifications", "提醒", setNotifications),
+      load<SavedReport[]>("reports", "报告", setReports),
+      load<SavedComparison[]>("comparisons", "对比清单", setComparisons),
+      load<{ profile: Partial<ShoppingProfile> }>("profile", "购物偏好", data => {
+        if (data.profile) setProfile(current => ({ ...current, ...data.profile }));
+      }),
+      load<NotificationPreference>("notification-preferences", "提醒设置", setNotificationPreference),
+      load<SavedItem[]>("saved", "收藏", setSavedItems),
+      load<Dashboard>("dashboard", "购物记录", setDashboard),
+      load<{ groups: SavedGroup[] }>("saved-groups", "收藏分组", data => setSavedGroups(data.groups)),
+      load<UserLLMConfig>("llm-config", "模型配置", setLlmConfig),
+    ]);
+    if (sequence === refreshSequence.current && owner === currentDraftOwner())
+      setRecordsError(failures.length && localStorage.getItem("valuesee-token") ? failures.join("、") + "暂未更新" : "");
   };
   useEffect(() => {
     void refreshRecords();
@@ -552,6 +527,8 @@ export function App() {
   useEffect(() => {
     if (loadedDraftOwner.current === draftOwner) return;
     loadedDraftOwner.current = draftOwner;
+    setSavedItems([]); setSavedGroups([]); setNotifications([]); setLibraryStatus({});
+    setPreviewMessage(""); setDetailProduct(null);
     const draft = readShoppingDraft(draftOwner);
     skipDraftSave.current = true;
     setGoal(draft?.goal || "想买一副适合 iPhone 的降噪耳机，预算 1800 元以内");
@@ -570,9 +547,7 @@ export function App() {
       /* A full or disabled local store must not interrupt product editing. */
     }
   }, [budget, draftOwner, goal, products]);
-  useEffect(() => {
-    setResult(null);
-  }, [products]);
+
   useEffect(() => {
     const timer = window.setInterval(() => void refreshRecords(), 30_000);
     return () => window.clearInterval(timer);
@@ -582,9 +557,18 @@ export function App() {
     const params = new URLSearchParams(window.location.search);
     if (view === "discover") params.delete("view");
     else params.set("view", view);
+    if (view !== "purchases" || supportTarget == null) {
+      params.delete("section"); params.delete("ticket");
+      if (supportTarget != null) setSupportTarget(null);
+    } else {
+      params.set("section", "support");
+      if (supportTarget) params.set("ticket", supportTarget); else params.delete("ticket");
+    }
+    if (view !== "analyze" || params.has("tab") && params.get("tab") !== analyzeTab) params.delete("tab");
+    if (view !== "messages") setPreviewMessage("");
     const query = params.toString();
     window.history.replaceState({}, "", query ? `/?${query}` : "/");
-  }, [view]);
+  }, [view, supportTarget, analyzeTab]);
   useEffect(() => {
     void request<{ variant: string }>("/api/v1/shopping/experiments/navigation-density")
       .then((item) => setNavigationVariant(item.variant))
@@ -617,26 +601,18 @@ export function App() {
     const syncRoute = () => {
       const nextDetailRef = window.location.pathname.match(/^\/product\/(prd_[a-f0-9]+)$/)?.[1] || "";
       const nextContentId = window.location.pathname.match(/^\/content\/(content_[a-f0-9]+)$/)?.[1] || "";
+      detailRequest.current++;
+      setDetailProduct(null);
       setDetailRef(nextDetailRef);
       setContentId(nextContentId);
       if (!nextDetailRef) setDetailProduct(null);
       if (window.location.pathname === "/") {
-        const nextView = new URLSearchParams(window.location.search).get("view");
-        if (nextView) setView(nextView as View);
+        setView(locationView());
+        setSupportTarget(locationSupport());
       }
     };
     window.addEventListener("popstate", syncRoute);
     return () => window.removeEventListener("popstate", syncRoute);
-  }, []);
-  useEffect(() => {
-    const saved = localStorage.getItem("valuesee-last-report");
-    if (saved) {
-      try {
-        setResult(JSON.parse(saved) as Decision);
-      } catch {
-        localStorage.removeItem("valuesee-last-report");
-      }
-    }
   }, []);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -653,45 +629,104 @@ export function App() {
     }
   }, []);
 
+  const pendingKey = "valuesee-pending-analysis:" + draftOwner;
+  const [pending, setPending] = useState(() => sessionStorage.getItem(pendingKey) || "");
+  const [analysisProgress, setAnalysisProgress] = useState("");
+  useEffect(() => {
+    setPending(sessionStorage.getItem(pendingKey) || "");
+    setAnalysisProgress("");
+  }, [pendingKey]);
+  useEffect(() => {
+    if (!pending || sessionStorage.getItem(pendingKey) !== pending) return;
+    let active = true;
+    let timer = 0;
+    const controller = new AbortController();
+    async function poll() {
+      try {
+        const job = await request<{status: string; events: Decision["events"]; response?: Decision; error?: string}>(
+          "/api/v1/shopping/analyses/" + encodeURIComponent(pending),
+          { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) });
+        if (!active || draftOwner !== currentDraftOwner()) return;
+        if (job.status === "running") {
+          setAnalysisProgress(job.events[job.events.length - 1]?.content || "正在准备分析");
+          timer = window.setTimeout(poll, 1800);
+          return;
+        }
+        if (job.response) {
+          const matches = sessionStorage.getItem(pendingKey + ":input") === currentInput.current;
+          if (matches) rememberReport(job.response, currentInput.current);
+          setMessage(matches ? "分析完成，报告已保存到账户。" : "原候选的分析已完成，可在报告与清单中查看。");
+          void refreshRecords();
+        } else setError(job.error || "分析失败，请重新提交");
+      } catch (error) {
+        if (!active || draftOwner !== currentDraftOwner()) return;
+        if (!(error instanceof RequestFailure && [401, 403, 404].includes(error.status))) {
+          setAnalysisProgress("连接暂时中断，正在重新获取进度…");
+          timer = window.setTimeout(poll, 5000);
+          return;
+        }
+        setError(error.message);
+      }
+      sessionStorage.removeItem(pendingKey);
+      sessionStorage.removeItem(pendingKey + ":input");
+      setPending("");
+      setAnalysisProgress("");
+    }
+    void poll();
+    return () => { active = false; controller.abort(); window.clearTimeout(timer); };
+  }, [pending, pendingKey]);
+  const inputFingerprint = useMemo(() => JSON.stringify([goal, budget, products]), [goal, budget, products]);
+  const currentInput = useRef(inputFingerprint);
+  currentInput.current = inputFingerprint;
+  const reportCacheKey = "valuesee-last-report:" + draftOwner;
+
+  type CachedReport = { input: string; response: Decision };
+  const [selectedReport, setSelectedReport] = useState<{owner: string; cache: CachedReport} | null>(null);
+  const storedReport = useMemo<CachedReport | null>(() => {
+    try { return JSON.parse(sessionStorage.getItem(reportCacheKey) || "null"); }
+    catch { return null; }
+  }, [reportCacheKey]);
+  const cache = selectedReport?.owner === draftOwner ? selectedReport.cache : storedReport;
+  const result = cache?.input === inputFingerprint ? cache.response : null;
+
+  function rememberReport(response: Decision, input: string) {
+    const cache = { input, response };
+    setSelectedReport({ owner: draftOwner, cache });
+    try { sessionStorage.setItem(reportCacheKey, JSON.stringify(cache)); }
+    catch { /* The account already contains this report if browser storage is full. */ }
+  }
+
   async function runDecision(event?: FormEvent) {
     event?.preventDefault();
-    if (!localStorage.getItem("valuesee-token")) {
-      setError("请先登录并配置你自己的 LLM API Key，再使用智能对比。");
-      openAccount();
-      return;
-    }
+    if (pending || loading) return;
+    if (!localStorage.getItem("valuesee-token")) { openAccount(); return; }
     if (!llmConfig.configured || !llmConfig.enabled || llmConfig.last_test_status !== "ok") {
-      setError(llmConfig.configured ? "请先测试个人 LLM 连接，成功后再使用智能对比。" : "请先配置你自己的 LLM API Key，再使用智能对比。");
+      modelSettings.current = true;
+      setError("请先配置并测试个人 LLM 连接。");
       setView("settings");
       return;
     }
+    if (!products.length) { setAnalyzeTab("products"); setMessage("先添加想比较的商品。"); return; }
+    const fingerprint = currentInput.current;
     setLoading(true);
-    setError("");
     try {
-      const data = await request<Decision>("/api/v1/shopping/decide", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          goal,
-          products,
-          profile: { ...profile, budget, use_case: goal },
-          require_human_review: false,
-        }),
+      const job = await request<{ task_id: string; response?: Decision }>("/api/v1/shopping/analyses", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal, products, profile: { ...profile, budget, use_case: goal }, require_human_review: false }),
       });
-      const expected = products.length;
-      const actual = data.result.comparison_rows.length;
-      if (actual !== expected || data.result.price_breakdowns.length !== expected || data.result.risk_reports.length !== expected) {
-        throw new Error(`提交了 ${expected} 个候选，但分析只返回 ${actual} 个，请重新分析或检查候选信息。`);
+      if (job.response) {
+        if (draftOwner === currentDraftOwner()) {
+          if (fingerprint === currentInput.current) rememberReport(job.response, fingerprint);
+          setMessage("分析完成，报告已保存到账户。");
+          void refreshRecords();
+        }
+        return;
       }
-      setResult(data);
-      setMessage("分析完成，报告已保存到账户。");
-      localStorage.setItem("valuesee-last-report", JSON.stringify(data));
-      await refreshRecords();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "分析失败");
-    } finally {
-      setLoading(false);
-    }
+      sessionStorage.setItem(pendingKey, job.task_id);
+      sessionStorage.setItem(pendingKey + ":input", fingerprint);
+      if (draftOwner === currentDraftOwner()) setPending(job.task_id);
+    } catch (err) { setError(err instanceof Error ? err.message : "分析失败"); }
+    finally { setLoading(false); }
   }
   async function addUrl(event: FormEvent) {
     event.preventDefault();
@@ -796,34 +831,52 @@ export function App() {
   function updateCapture(captureId: string, patch: Partial<Product>) {
     setCaptures((items) => items.map((item) => item.capture_id === captureId ? { ...item, product: { ...item.product, ...patch } } : item));
   }
-  async function addProduct(product: Product, openDetail = false) {
-    setProducts((items) => (items.some((item) => isSameCandidate(item, product)) ? items : [...items, product]));
-    if (openDetail) setDetailProduct(product);
+  const detailRequest = useRef(0);
+  const [registerError, setRegisterError] = useState("");
+  function showDetailRoute(ref: string) {
+    if (window.location.pathname !== "/product/" + ref)
+      window.history.pushState({ productOrigin: view }, "", "/product/" + ref);
+    setDetailRef(ref);
+  }
+  async function openProduct(product: Product, knownRef?: string) {
+    const sequence = ++detailRequest.current;
+    setRegisterError("");
+    setDetailProduct(product);
+    setDetailRef("");
+    if (knownRef) { showDetailRoute(knownRef); return; }
     try {
       const registered = await request<{ product_ref: string }>("/api/v1/shopping/products", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(product),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(product),
       });
-      if (product.url)
-        await request("/api/v1/shopping/saved", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            item_type: "recent",
-            reference_key: product.url,
-            label: product.title,
-            product,
-          }),
-        });
-      if (openDetail) {
-        setDetailRef(registered.product_ref);
-        window.history.pushState({}, "", `/product/${registered.product_ref}`);
-      }
-    } catch {
-      if (openDetail) setError("商品详情暂时无法持久化，请检查商品链接或型号。");
+      if (sequence === detailRequest.current) showDetailRoute(registered.product_ref);
+    } catch (error) {
+      if (sequence === detailRequest.current) setRegisterError(error instanceof Error ? error.message : "商品详情未能加载");
     }
+  }
+  async function recordViewedProduct(product: Product, ref: string) {
+    setDetailProduct(product);
+    await request("/api/v1/shopping/saved", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_type: "recent", reference_key: savedKey(product, ref), label: product.title, product }),
+    });
     await refreshRecords();
+  }
+  function closeProduct() {
+    detailRequest.current++;
+    setDetailProduct(null); setDetailRef("");
+    if (window.location.pathname.startsWith("/product/")) {
+      if (window.history.state?.productOrigin) window.history.back();
+      else window.history.replaceState({}, "", view === "discover" ? "/" : "/?view=" + view);
+    }
+  }
+  function addProduct(product: Product, register = true) {
+    const normalized = { ...blank(), ...product };
+    setProducts(items => items.some(item => isSameCandidate(item, normalized) || (!item.url && !normalized.url && savedKey(item, "") === savedKey(normalized, ""))) ? items : [...items, normalized]);
+    if (register) {
+      void request("/api/v1/shopping/products", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(product),
+      }).catch(() => setError("商品已加入本机对比清单，账户商品记录暂未同步。"));
+    }
   }
   async function searchCommerceProducts(query: string) {
     if (!localStorage.getItem("valuesee-token")) {
@@ -843,8 +896,7 @@ export function App() {
     signal?: AbortSignal,
   ) {
     if (!localStorage.getItem("valuesee-token")) {
-      openAccount();
-      throw new Error("请先登录，再使用 AI 导购联网搜索。");
+      throw new RequestFailure(401, "请重新登录后继续提问。");
     }
     return request<CopilotChatResponse>("/api/v1/shopping/copilot/chat", {
       method: "POST",
@@ -853,24 +905,22 @@ export function App() {
       signal,
     });
   }
-  async function toggleFavorite(product: Product) {
-    const key = product.url || `${product.brand}:${product.model}:${product.sku}`;
-    const existing = savedItems.find((item) => item.item_type === "favorite" && item.reference_key === key);
-    if (existing)
-      await request(`/api/v1/shopping/saved/${existing.saved_id}`, {
-        method: "DELETE",
-      });
-    else
-      await request("/api/v1/shopping/saved", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          item_type: "favorite",
-          reference_key: key,
-          label: product.title,
-          product,
-        }),
-      });
+  function matchingFavorite(product: Product) {
+    const key = savedKey(product, detailRef);
+    return savedItems.find(item => item.item_type === "favorite" && (item.reference_key === key || (detailRef && item.product_ref === detailRef)));
+  }
+  function matchingBrand(brand: string) {
+    return savedItems.find(item => item.item_type === "brand" && item.label.trim().toLowerCase() === brand.trim().toLowerCase());
+  }
+  async function toggleSaved(product: Product, type: "favorite" | "brand") {
+    const brand = (product.brand || "").trim();
+    const existing = type === "favorite" ? matchingFavorite(product) : matchingBrand(brand);
+    if (existing) return deleteSaved(existing.saved_id);
+    await request("/api/v1/shopping/saved", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_type: type, reference_key: type === "brand" ? brand.toLowerCase() : savedKey(product, detailRef),
+        label: type === "brand" ? brand : product.title, product: type === "brand" ? {} : product }),
+    });
     await refreshRecords();
   }
   async function deleteSaved(id: string) {
@@ -894,10 +944,11 @@ export function App() {
     await refreshRecords();
   }
   async function retryMessage(id: string) {
-    await request(`/api/v1/shopping/notifications/${id}/retry`, {
+    const delivery = await request<{status: string}>(`/api/v1/shopping/notifications/${id}/retry`, {
       method: "POST",
     });
-    setMessage("消息已重新投递，站内记录保持不变。");
+    if (delivery.status === "delivered") setMessage("消息已重新投递。");
+    else setError(delivery.status === "retrying" ? "投递仍在重试，请稍后查看。" : "此次投递失败，可检查通知设置后重试。");
     await refreshRecords();
   }
   async function bulkMessages(ids: string[], action: "read" | "delete") {
@@ -925,8 +976,13 @@ export function App() {
     await refreshRecords();
   }
   function navigateTarget(target: string) {
-    const next = new URL(target, window.location.origin).searchParams.get("view");
-    if (next) setView(next as View);
+    const url = new URL(target, window.location.origin);
+    const next = url.searchParams.get("view");
+    if (url.origin !== window.location.origin || !["messages", "purchases", "monitors", "analyze"].includes(next || "")) return;
+    setSupportTarget(next === "purchases" && url.searchParams.get("section") === "support" ? url.searchParams.get("ticket") || "" : null);
+    if (next === "analyze") setAnalyzeTab(url.searchParams.get("tab") === "capture" ? "capture" : "products");
+    window.history.pushState({}, "", url.pathname + url.search);
+    setView(next as View);
   }
   async function shareSnapshot(shareType: "comparison" | "report", title: string, payload: Record<string, unknown>) {
     try {
@@ -961,7 +1017,8 @@ export function App() {
   }
   async function createMonitor(event: FormEvent) {
     event.preventDefault();
-    const product = products[monitorProduct];
+    const product = products[monitorProduct] ?? products[0];
+    if (!product) return;
     try {
       await request<Monitor>("/api/v1/shopping/monitors", {
         method: "POST",
@@ -997,14 +1054,15 @@ export function App() {
   }
   async function createPurchase(event: FormEvent) {
     event.preventDefault();
-    const product = products[purchaseProduct];
+    const product = products[purchaseProduct] ?? products[0];
+    if (!product) return;
     try {
       await request<Purchase>("/api/v1/shopping/purchases", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           product,
-          paid_price: paidPrice || product.price,
+          paid_price: paidPrice === null ? product.price : Number(paidPrice),
           platform: product.platform,
           store_name: product.official_store ? "官方/自营店" : "待确认",
           price_protection_days: 7,
@@ -1039,7 +1097,7 @@ export function App() {
   async function runOrchestrationAction(action: OrchestrationAction) {
     try {
       if (action.type === "complete_missing_info") {
-        document.getElementById("products")?.scrollIntoView({ behavior: "smooth" });
+        showProductEntry();
         setMessage("请在候选清单里补齐提示字段，也可以继续用链接、截图或浏览器扩展采集。");
         return;
       }
@@ -1053,7 +1111,7 @@ export function App() {
       if (action.type === "open_purchase_record") {
         const index = Number(action.product_index ?? result?.result.best_index ?? 0);
         setPurchaseProduct(index);
-        setPaidPrice(Number(action.paid_price || products[index]?.price || 0));
+        setPaidPrice(action.paid_price == null ? null : String(action.paid_price));
         setView("purchases");
         setMessage("已带入推荐候选，确认实际支付价后保存购买记录。");
         return;
@@ -1077,28 +1135,24 @@ export function App() {
       setError(err instanceof Error ? err.message : "删除清单失败");
     }
   }
-  async function updateMonitor(monitor: Monitor, action: "toggle" | "price" | "delete") {
-    try {
-      if (action === "delete")
-        await request(`/api/v1/shopping/monitors/${monitor.monitor_id}`, {
-          method: "DELETE",
-        });
-      else {
-        const nextPrice = action === "price" ? Number(window.prompt("新的目标到手价", String(monitor.target_price))) : monitor.target_price;
-        if (!nextPrice) return;
-        await request(`/api/v1/shopping/monitors/${monitor.monitor_id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            target_price: nextPrice,
-            status: action === "toggle" ? (monitor.status === "paused" ? "watching" : "paused") : undefined,
-          }),
-        });
-      }
-      await refreshRecords();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "更新监控失败");
+  async function updateMonitor(monitor: Monitor, action: "toggle" | "price" | "delete", price?: number) {
+    if (action === "delete")
+      await request(`/api/v1/shopping/monitors/${monitor.monitor_id}`, {
+        method: "DELETE",
+      });
+    else {
+      const nextPrice = action === "price" ? price : monitor.target_price;
+      if (nextPrice == null || !Number.isFinite(nextPrice) || nextPrice < 0) return;
+      await request(`/api/v1/shopping/monitors/${monitor.monitor_id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_price: nextPrice,
+          status: action === "toggle" ? (monitor.status === "paused" ? "watching" : "paused") : undefined,
+        }),
+      });
     }
+    await refreshRecords();
   }
   async function sendFeedback(type: string, targetId: string) {
     const content = window.prompt("请说明哪里不准确，我们会保留证据并改进结果。");
@@ -1136,83 +1190,39 @@ export function App() {
       setError(err instanceof Error ? err.message : "记录选择失败");
     }
   }
-  async function saveSettings(event: FormEvent) {
-    event.preventDefault();
-    try {
-      await Promise.all([
-        request("/api/v1/shopping/profile", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...profile, budget }),
-        }),
-        request("/api/v1/shopping/notification-preferences", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(notificationPreference),
-        }),
-      ]);
-      setMessage("购物偏好与提醒设置已保存。");
-      await refreshRecords();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "保存设置失败");
-    }
-  }
-  async function saveUserLLMConfig(payload: Record<string, unknown>) {
-    try {
-      const next = await request<UserLLMConfig>("/api/v1/shopping/llm-config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      setLlmConfig(next);
-      setMessage("个人 LLM 配置已加密保存，请测试连接后使用智能对比。");
-    } catch (err) { setError(err instanceof Error ? err.message : "用户模型配置保存失败"); }
-  }
-  async function testUserLLMConfig() {
-    try {
-      const result = await request<{ status: string; config: UserLLMConfig }>("/api/v1/shopping/llm-config/test", { method: "POST" });
-      setLlmConfig(result.config);
-      if (result.status === "ok") setMessage("用户 LLM 连接测试成功。"); else setError("用户 LLM 连接失败，请检查 Key、地址和模型。");
-    } catch (err) { setError(err instanceof Error ? err.message : "用户 LLM 连接测试失败"); }
-  }
-  async function deleteUserLLMConfig() {
-    try { await request("/api/v1/shopping/llm-config", { method: "DELETE" }); setLlmConfig({ configured: false, enabled: false, base_url: "", model: "gpt-5.6-sol", vision_model: "gpt-5.6-sol", wire_api: "responses" }); setMessage("个人 LLM 配置已清除，智能对比将暂停使用。"); }
-    catch (err) { setError(err instanceof Error ? err.message : "用户 LLM 配置清除失败"); }
-  }
-  function loginForCurrentPage() {
-    const { pathname, search, hash } = window.location;
-    window.location.assign("/login?" + new URLSearchParams({ redirect: pathname + search + hash }));
-  }
-
   function openAccount() {
     if (localStorage.getItem("valuesee-token")) setAccountOpen(true);
     else loginForCurrentPage();
   }
-
   function logout() {
     localStorage.removeItem("valuesee-token");
     localStorage.removeItem("valuesee-account-name");
-    setDraftOwner("guest");
-    setAccountName("本地账户");
-    setAccountOpen(false);
-    void refreshRecords();
+    window.location.assign("/");
   }
 
   const draftFollowUps = useMemo(() => buildDraftFollowUps(goal, budget, products), [budget, goal, products]);
   const best = useMemo(() => (result?.result.best_index == null ? null : result.result.comparison_rows[result.result.best_index]), [result]);
-  function focusDraftFollowUp(item: FollowUpQuestion) {
-    if (item.field === "goal") {
-      setAnalyzeTab("overview");
-      document.querySelector<HTMLTextAreaElement>(".decision-box textarea")?.focus();
-      return;
-    }
-    if (item.field === "budget") {
-      document.querySelector<HTMLInputElement>(".decision-controls input")?.focus();
-      return;
-    }
-    if (item.scope === "products" || item.suggested_tool === "parse_url") {
-      setAnalyzeTab("products");
-      document.querySelector<HTMLInputElement>(".url-form input:not([type=file])")?.focus();
-      return;
-    }
+  function addFromService(origin: "monitors" | "purchases") {
+    setEntryFrom(origin);
+    showProductEntry();
+  }
+  function showProductEntry() {
+    setView("analyze");
     setAnalyzeTab("products");
-    document.getElementById("products")?.scrollIntoView({ behavior: "smooth" });
+    requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".url-form input:not([type=file])")?.focus());
+  }
+  function focusDraftFollowUp(item: FollowUpQuestion) {
+    if (item.field === "goal" || item.field === "budget") {
+      setAnalyzeTab("overview");
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(item.field === "goal" ? ".decision-box textarea" : ".decision-controls input")?.focus());
+    } else {
+      showProductEntry();
+    }
+  }
+  const libraryKey = view === "saved" ? "saved" : "notifications";
+  const libraryReady = libraryStatus[libraryKey] === "ready";
+  function loginForCurrentPage() {
+    window.location.assign("/login?redirect=" + encodeURIComponent(window.location.pathname + window.location.search));
   }
   if (window.location.pathname.startsWith("/share/")) return <SharedDecisionPage share={publicShare} />;
   if (contentId)
@@ -1240,7 +1250,7 @@ export function App() {
     ["account", "我的", UserRound],
   ];
   return (
-    <main className={`valuesee-app experiment-${navigationVariant}${navigationCollapsed ? " is-navigation-collapsed" : ""}`} style={{ "--app-nav-width": `${navigationCollapsed ? 0 : navigationWidth}px` } as CSSProperties} id="main-content">
+    <main className={`valuesee-app view-${view} ${view === "copilot" ? "guide-workspace" : "shopping-shell"} experiment-${navigationVariant}${navigationCollapsed ? " is-navigation-collapsed" : ""}`} style={{ "--app-nav-width": `${navigationCollapsed ? 0 : navigationWidth}px` } as CSSProperties} id="main-content">
       <a className="skip-link" href="#primary-view">
         跳到主要内容
       </a>
@@ -1269,16 +1279,14 @@ export function App() {
           {navigationCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
         </button>
       </div>
-      {accountOpen && (
-        <div className="account-backdrop" onClick={() => setAccountOpen(false)}>
-          <section className="account-dialog" role="dialog" aria-labelledby="account-menu-title" onClick={event => event.stopPropagation()}>
-            <h2 id="account-menu-title">{accountName}</h2>
-            <button className="account-switch" onClick={loginForCurrentPage}>切换账户</button>
-            <button className="account-switch danger" onClick={logout}>退出登录</button>
-            <button className="account-switch" onClick={() => setAccountOpen(false)}>关闭</button>
-          </section>
-        </div>
-      )}
+      {accountOpen && <AccountMenu name={accountName} onSwitch={loginForCurrentPage} onClose={() => setAccountOpen(false)} onSettings={() => { setAccountOpen(false); setView("settings"); }} onLogout={async () => {
+        try {
+          const sessions = await request<AccountSession[]>("/api/v1/auth/sessions");
+          const current = sessions.find(session => session.current);
+          if (current) await request("/api/v1/auth/sessions/" + encodeURIComponent(current.session_id), { method: "DELETE" });
+        } catch (cause) { if (!(cause instanceof RequestFailure && cause.status === 401)) throw cause; }
+        logout();
+      }}/>}
       <ToastStack notices={toastNotices} onDismiss={(id) => setToastNotices((items) => items.filter((item) => item.id !== id))} />
       {message && (
         <div className="toast">
@@ -1292,6 +1300,7 @@ export function App() {
           {error}
         </div>
       )}
+      {recordsError && <div className="records-warning" role="status">{recordsError} <button onClick={() => void refreshRecords()}>重新加载</button></div>}
       <div id="primary-view" tabIndex={-1}></div>
       {(["monitors", "purchases", "saved", "profile", "history", "family", "settings", "security", "membership"] as View[]).includes(view) && (
         <button className="subpage-back" onClick={() => setView("account")}>
@@ -1303,16 +1312,14 @@ export function App() {
         <DiscoverPage
           dashboard={dashboard}
           recent={savedItems.filter((item) => item.item_type === "recent")}
-          onStart={(nextGoal) => {
-            setGoal(nextGoal);
-            setView("analyze");
-          }}
+          onAsk={question => { guideEntry.current = question; setView("copilot"); }}
+          onCompare={() => { setAnalyzeTab("compare"); setView("analyze"); }}
           onSearch={searchCommerceProducts}
           onAdd={(product) => {
             void addProduct(product);
             setMessage("商品已加入候选清单，可前往“对比”继续核对规格并生成决策报告。");
           }}
-          onOpen={(product) => void addProduct(product, true)}
+          onOpen={(product) => void openProduct(product)}
           onOpenContent={(id) => {
             setContentId(id);
             window.history.pushState({}, "", `/content/${id}`);
@@ -1320,7 +1327,9 @@ export function App() {
         />
       )}
       {view === "copilot" && (
-        <ShoppingCopilotPage
+        <ShoppingCopilotPage key={draftOwner}
+          initialQuestion={guideEntry.current}
+          onEnter={() => { guideEntry.current = ""; }}
           draftOwner={draftOwner}
           candidateCount={products.length}
           signedIn={Boolean(localStorage.getItem("valuesee-token"))}
@@ -1329,14 +1338,22 @@ export function App() {
             void addProduct(product);
             setMessage("已加入候选，继续追问或去对比工作台看结果。");
           }}
-          onOpenProduct={(product) => void addProduct(product, true)}
+          onOpenProduct={(product) => void openProduct(product)}
           onOpenAnalyze={() => setView("analyze")}
         />
       )}
-      {view === "saved" && <SavedPage items={savedItems} groups={savedGroups} onOpen={(product) => void addProduct(product, true)} onDelete={(id) => void deleteSaved(id)} onCreateGroup={(name) => void createSavedGroup(name)} onBulk={(ids, action, groupId) => void bulkSaved(ids, action, groupId)} />}
-      {view === "messages" && <MessagesPage notifications={notifications} onRead={(id) => void readMessage(id)} onReadAll={() => void readAllMessages()} onDelete={(id) => void deleteMessage(id)} onRetry={(id) => void retryMessage(id)} onBulk={(ids, action) => void bulkMessages(ids, action)} onNavigate={navigateTarget} />}
+      {(view === "saved" || view === "messages") && !libraryReady && <section className="service-page">
+        <header className="service-heading"><h1>{view === "saved" ? "收藏与足迹" : "消息"}</h1></header>
+        <div className="service-sheet" role="status">
+          {libraryStatus[libraryKey] === "login" ? <><p>登录后即可查看这个账户的记录。</p><button className="service-primary" onClick={loginForCurrentPage}>登录后继续</button></> :
+            libraryStatus[libraryKey] === "error" ? <><p>记录暂未加载成功。</p><button className="service-outline" onClick={() => void refreshRecords()}>重新读取</button></> : "正在读取账户记录…"}
+        </div>
+      </section>}
+      {view === "saved" && libraryReady && <SavedPage key={draftOwner} items={savedItems} groups={savedGroups} onOpen={openProduct} onBrowse={() => setView("discover")} onDelete={deleteSaved} onCreateGroup={createSavedGroup} onBulk={bulkSaved} />}
+      {view === "messages" && libraryReady && <MessagesPage key={draftOwner} notifications={notifications} previewId={previewMessage} onPreview={setPreviewMessage} onRead={readMessage} onReadAll={readAllMessages} onDelete={deleteMessage} onRetry={retryMessage} onBulk={bulkMessages} onNavigate={navigateTarget} />}
       {view === "account" && <AccountHome name={accountName} dashboard={dashboard} onNavigate={(next) => setView(next as View)} onLogin={openAccount} />}
-      {view === "profile" && (
+      {(view === "profile" || view === "security") && !localStorage.getItem("valuesee-token") && <section className="service-page"><header className="service-heading"><h1>{view === "profile" ? "个人资料" : "账户与数据安全"}</h1></header><div className="service-sheet"><button className="service-primary" onClick={loginForCurrentPage}>登录后继续</button></div></section>}
+      {view === "profile" && localStorage.getItem("valuesee-token") && (
         <AccountProfilePanel
           onName={(name) => {
             setAccountName(name);
@@ -1348,9 +1365,8 @@ export function App() {
         <>
           <section className="analyze-page-head">
             <div>
-              <span>智能对比工作台</span>
-              <h1>把购买决策拆成清晰步骤</h1>
-              <p>按页面切换需求、商品录入、对比表、分析报告和采集确认，不再把所有工具堆在一条长页面里。</p>
+              <h1>智能对比</h1>
+              <p>比较同款的规格、优惠与到手价。</p>
             </div>
             <div className="analyze-page-tabs" role="tablist" aria-label="智能对比功能页">
               {([
@@ -1369,38 +1385,35 @@ export function App() {
           </section>
           <section className={`hero analyze-pane ${analyzeTab === "overview" ? "active" : "hidden"}`}>
             <div className="hero-copy">
-              <div className="eyebrow">
-                <Sparkles size={16} />
-                AI 购物决策助手
-              </div>
-              <h1>别只看便不便宜，先看它值不值得。</h1>
-              <p>识别真假同款，算清真实到手价，结合你的预算和设备给出建议。买完之后，继续帮你盯住降价与保价。</p>
+              <h2>这次想买什么？</h2>
+              <p>写下用途和预算，再添加你想比较的商品。</p>
               <form className="decision-box" onSubmit={runDecision}>
-                <textarea value={goal} onChange={(e) => setGoal(e.target.value)} />
+                <textarea aria-label="购物需求" placeholder="例如：适合通勤的降噪耳机" value={goal} onChange={(e) => setGoal(e.target.value)} />
                 <div className="decision-controls">
                   <label>
                     预算 <input type="number" min={0} value={budget} onChange={(e) => setBudget(Number(e.target.value))} /> 元
                   </label>
-                  <button type="submit" disabled={loading}>
+                  <button type="submit" disabled={loading || Boolean(pending)}>
                     {loading ? <Loader2 className="spin" size={18} /> : llmConfig.last_test_status === "ok" && llmConfig.configured && llmConfig.enabled ? <Search size={18} /> : <Settings size={18} />}
                     {llmConfig.last_test_status === "ok" && llmConfig.configured && llmConfig.enabled ? "立即分析" : "配置个人 Key"}
                   </button>
                 </div>
               </form>
+              {pending && <p role="status">{analysisProgress || "分析已提交，正在读取进度…"}</p>}
               {(!llmConfig.configured || !llmConfig.enabled || llmConfig.last_test_status !== "ok") && <div className="decision-key-notice"><ShieldCheck size={16} /><span>智能对比只使用你的个人 LLM Key，不会调用平台模型。配置并测试成功后即可分析。</span></div>}
             </div>
-            <div className="hero-aside">
-              <div className="hero-visual">
-                <ValueMascot />
-                <div className="visual-badge">看清价值，再决定</div>
-              </div>
-            </div>
+            <aside className="candidate-preview">
+              <img className="candidate-photo" src="/brand/market/desk.webp" alt="" />
+              <h3>候选清单 <small>{products.length} 件</small></h3>
+              {products.length ? <ol>{products.slice(0, 3).map((product, index) => <li key={index}><span>{product.title || "待补充商品名称"}</span><strong>{product.price ? money(product.price) : "待核价"}</strong></li>)}</ol> : <p>还没有候选商品。可以粘贴商品链接，或上传商品截图。</p>}
+              <button onClick={() => setAnalyzeTab("products")}><Plus size={16} />添加商品</button>
+            </aside>
           </section>
           <section className={`quick-strip analyze-pane ${analyzeTab === "overview" ? "active" : "hidden"}`}>
-            <button onClick={() => setGoal("帮我选一台适合代码办公的 27 英寸显示器，预算 2500 元")}>
+            <button onClick={() => { guideEntry.current = goal; setView("copilot"); }}>
               <Search size={20} />
               <strong>帮我选</strong>
-              <span>输入需求，得到适配候选</span>
+              <span>带上当前需求，咨询小值导购</span>
               <ChevronRight size={17} />
             </button>
             <button onClick={() => setAnalyzeTab("products")}>
@@ -1416,9 +1429,15 @@ export function App() {
               <ChevronRight size={17} />
             </button>
           </section>
+          {entryFrom && analyzeTab === "products" && (
+            <div className="entry-return">
+              <span>候选清单 · {products.length} 件</span>
+              <button onClick={() => setView(entryFrom)}><ArrowLeft size={15} />{entryFrom === "monitors" ? "返回价格监控" : "返回购买记录"}</button>
+            </div>
+          )}
           {analyzeTab === "products" && (
             <CapturePathPanel
-              onFocusLink={() => document.querySelector<HTMLInputElement>(".url-form input:not([type=file])")?.focus()}
+              onFocusLink={showProductEntry}
               onUploadScreenshot={() => document.querySelector<HTMLInputElement>(".upload-button input[type=file]")?.click()}
             />
           )}
@@ -1446,7 +1465,7 @@ export function App() {
           )}
           {analyzeTab === "report" && result && (
             <>
-              <OrchestrationPanel orchestration={result.result.orchestration} onAction={(action) => void runOrchestrationAction(action)} onFocusLink={() => document.querySelector<HTMLInputElement>(".url-form input:not([type=file])")?.focus()} />
+              <OrchestrationPanel orchestration={result.result.orchestration} onAction={(action) => void runOrchestrationAction(action)} onFocusLink={showProductEntry} />
               <DecisionEvidence events={result.events} />
               <div className="feedback-bar">
                 <MessageSquareWarning size={18} />
@@ -1494,7 +1513,7 @@ export function App() {
             <div className="panel">
               <div className="section-heading">
                 <div>
-                  <span>第一步</span>
+
                   <h2>添加要比较的商品</h2>
                 </div>
                 <button className="soft-button" onClick={() => setProducts((items) => [...items, blank()])}>
@@ -1534,22 +1553,20 @@ export function App() {
                     const target = source || linkAggregate.sources[0];
                     const productRef = target?.product_ref || linkAggregate.product_ref;
                     const product = target?.product || linkAggregate.product;
-                    setDetailProduct(product);
-                    setDetailRef(productRef);
-                    window.history.pushState({}, "", `/product/${productRef}`);
+                    void openProduct(product, productRef);
                   }}
                 />
               )}
               <div className="product-list">
                 {products.map((product, index) => (
-                  <article className="product-editor" key={`${index}-${product.title}`}>
+                  <article className="product-editor" key={index}>
                     <div className="product-editor-head">
                       <span>候选 {index + 1}</span>
                       <button className="icon-button" title="删除候选" onClick={() => setProducts((items) => items.filter((_, i) => i !== index))}>
                         <Trash2 size={16} />
                       </button>
                     </div>
-                    <input className="title-input" value={product.title} onChange={(e) => updateProduct(index, { title: e.target.value })} />
+                    <input aria-label="商品名称" className="title-input" value={product.title} onChange={(e) => updateProduct(index, { title: e.target.value })} />
                     <div className="field-grid">
                       <label>
                         平台
@@ -1584,6 +1601,7 @@ export function App() {
                         <input
                           type="number"
                           min={0}
+                          step="0.01"
                           value={product.price}
                           onChange={(e) =>
                             updateProduct(index, {
@@ -1597,6 +1615,7 @@ export function App() {
                         <input
                           type="number"
                           min={0}
+                          step="0.01"
                           value={product.coupon}
                           onChange={(e) =>
                             updateProduct(index, {
@@ -1610,6 +1629,7 @@ export function App() {
                         <input
                           type="number"
                           min={0}
+                          step="0.01"
                           value={product.platform_discount}
                           onChange={(e) =>
                             updateProduct(index, {
@@ -1638,7 +1658,7 @@ export function App() {
             <div className="panel result-panel">
               <div className="section-heading">
                 <div>
-                  <span>第二步</span>
+
                   <h2>看懂这次购买</h2>
                 </div>
                 <ShieldCheck size={24} />
@@ -1691,31 +1711,34 @@ export function App() {
                 <div className="empty-result">
                   <TagIcon />
                   <h3>还没有分析结果</h3>
-                  <p>确认商品价格和规格后，点击“立即分析”。</p>
+                  <p>确认商品价格和规格后，就能按预算和用途分析。</p>
+                  <button className="soft-button" onClick={() => setAnalyzeTab("overview")}>返回需求概览</button>
                 </div>
               )}
             </div>
           </section>
         </>
       )}
-      {view === "monitors" && <SavingsCenter monitors={monitors} products={products} monitorProduct={monitorProduct} targetPrice={targetPrice} onMonitorProduct={setMonitorProduct} onTargetPrice={setTargetPrice} onCreate={createMonitor} onAction={updateMonitor} onRefresh={refreshRecords} />}
-      {view === "purchases" && <PurchaseCenter purchases={purchases} products={products} purchaseProduct={purchaseProduct} paidPrice={paidPrice} onPurchaseProduct={setPurchaseProduct} onPaidPrice={setPaidPrice} onCreate={createPurchase} onRefresh={refreshRecords} />}
+      {view === "monitors" && <SavingsCenter key={draftOwner} onAddProduct={() => addFromService("monitors")} monitors={monitors} products={products} monitorProduct={products[monitorProduct] ? monitorProduct : 0} targetPrice={targetPrice} onMonitorProduct={setMonitorProduct} onTargetPrice={setTargetPrice} onCreate={createMonitor} onAction={updateMonitor} onRefresh={refreshRecords} />}
+      {view === "purchases" && <PurchaseCenter key={draftOwner} supportTarget={supportTarget} onAddProduct={() => addFromService("purchases")} purchases={purchases} products={products} purchaseProduct={products[purchaseProduct] ? purchaseProduct : 0} paidPrice={paidPrice} onPurchaseProduct={index => { setPurchaseProduct(index); setPaidPrice(null); }} onPaidPrice={setPaidPrice} onCreate={createPurchase} onRefresh={refreshRecords} />}
       {view === "history" && (
         <SavedWork
           reports={reports}
           comparisons={comparisons}
           onOpenReport={(report) => {
-            setResult({
+            rememberReport({
               task_id: report.task_id,
               status: "completed",
               result: report.result,
               events: [],
-            });
+            }, JSON.stringify([report.goal, budget, report.products]));
+            setAnalyzeTab("report");
             setProducts(report.products);
             setGoal(report.goal);
             setView("analyze");
           }}
           onOpenComparison={(comparison) => {
+            setAnalyzeTab("compare");
             setProducts(comparison.products);
             setGoal(comparison.name);
             setView("analyze");
@@ -1735,35 +1758,43 @@ export function App() {
         />
       )}
       {view === "family" && <FamilyWorkspacePanel />}
-      {view === "settings" && <SettingsPanel profile={profile} budget={budget} preferences={notificationPreference} llmConfig={llmConfig} onProfile={setProfile} onBudget={setBudget} onPreferences={setNotificationPreference} onSubmit={saveSettings} onSaveLLM={saveUserLLMConfig} onTestLLM={testUserLLMConfig} onDeleteLLM={deleteUserLLMConfig} />}
-      {view === "security" && <SecurityPanel onLoggedOut={logout} />}
+      {view === "settings" && (["profile", "notification-preferences", "llm-config"].every(key => libraryStatus[key] === "ready")
+        ? <SettingsPanel key={draftOwner} modelFirst={modelSettings.current} profile={profile} preferences={notificationPreference} config={llmConfig}
+            onProfile={next => { setProfile(next); setBudget(next.budget); }} onPreferences={setNotificationPreference} onConfig={setLlmConfig}/>
+        : <section className="service-page"><h1>账号设置</h1><div className="service-sheet" role="status">
+            {["profile", "notification-preferences", "llm-config"].some(key => libraryStatus[key] === "login")
+              ? <button className="service-primary" onClick={loginForCurrentPage}>登录后继续</button>
+              : ["profile", "notification-preferences", "llm-config"].some(key => libraryStatus[key] === "error")
+                ? <button onClick={() => void refreshRecords()}>设置读取失败，重新加载</button> : "正在读取设置…"}
+          </div></section>)}
+      {view === "security" && localStorage.getItem("valuesee-token") && <SecurityPanel onLoggedOut={logout} />}
       {view === "membership" && <MembershipPanel />}
       {(detailRef || detailProduct) && (
-        <ProductDetail
+        <ProductDetail key={draftOwner + ":" + (detailRef || "registering")}
+          onLogin={loginForCurrentPage}
           productRef={detailRef || undefined}
+          registrationError={!detailRef ? registerError : ""}
           fallbackProduct={detailProduct}
-          favorite={Boolean(detailProduct && savedItems.some((item) => item.item_type === "favorite" && item.reference_key === (detailProduct.url || `${detailProduct.brand}:${detailProduct.model}:${detailProduct.sku}`)))}
-          onProductLoaded={setDetailProduct}
-          onClose={() => {
-            setDetailProduct(null);
-            setDetailRef("");
-            window.history.pushState({}, "", "/");
-          }}
-          onFavorite={(product) => void toggleFavorite(product)}
-          onCompare={(product) => {
-            void addProduct(product);
-            setDetailProduct(null);
-            setDetailRef("");
-            window.history.pushState({}, "", "/");
-            setView("analyze");
+          favorite={Boolean(detailProduct && matchingFavorite(detailProduct))}
+          following={Boolean(detailProduct?.brand && matchingBrand(detailProduct.brand))}
+          onProductLoaded={recordViewedProduct}
+          onClose={closeProduct}
+          onFavorite={product => toggleSaved(product, "favorite")}
+          onFollow={product => toggleSaved(product, "brand")}
+          onRegister={openProduct}
+          onCompare={(product, other) => {
+            detailRequest.current++;
+            addProduct(product, false);
+            if (other) addProduct(other, false);
+            setAnalyzeTab("compare"); setDetailProduct(null); setDetailRef("");
+            window.history.replaceState({}, "", "/?view=analyze"); setView("analyze");
           }}
           request={request}
         />
       )}
       <FloatingNotifications
         notifications={notifications}
-        onRead={(id) => void readMessage(id)}
-        onNavigate={navigateTarget}
+        onMessage={id => { setPreviewMessage(id); setView("messages"); }}
         onOpen={() => setView("messages")}
       />
       <MobileNav view={view} onChange={(next) => setView(next as View)} />
@@ -1774,9 +1805,18 @@ export function App() {
 function ComparisonWorkbench({ products, onChange, onShare }: { products: Product[]; onChange: (products: Product[]) => void; onShare: () => void }) {
   const [onlyDifferences, setOnlyDifferences] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const dimensions = useMemo(() => Array.from(new Set(products.flatMap((product) => Object.keys(product.specs || {})))), [products]);
-  const visibleDimensions = dimensions.filter((dimension) => !onlyDifferences || new Set(products.map((product) => product.specs?.[dimension] || "未提供")).size > 1);
-  const finalPrice = (product: Product) => Math.max(0, product.price - product.coupon - product.platform_discount - product.member_discount - product.subsidy - product.pay_discount + product.shipping - product.gift_value);
+  const finalPrice = (p: Product) => Math.max(0, (p.price ?? 0) - (p.coupon ?? 0) - (p.platform_discount ?? 0) - (p.member_discount ?? 0) - (p.subsidy ?? 0) - (p.pay_discount ?? 0) + (p.shipping ?? 0) - (p.gift_value ?? 0));
+  const specs = Array.from(new Set(products.flatMap(product => Object.keys(product.specs || {}))));
+  const rows = [
+    { label: "到手价（含赠品折算）", values: products.map(p => money(finalPrice(p))) },
+    { label: "页面价格", values: products.map(p => money(p.price)) },
+    ...(["platform", "brand", "model", "sku", "selected_variant"] as const).map((field, index) => ({
+      label: ["平台", "品牌", "型号", "SKU", "已选规格"][index],
+      values: products.map(p => p[field] || "未提供"),
+    })),
+    ...specs.map(key => ({ label: key, values: products.map(p => p.specs?.[key] || "未提供") })),
+  ].filter(row => row.values.some(value => value !== "未提供"));
+  const visibleRows = onlyDifferences ? rows.filter(row => new Set(row.values).size > 1) : rows;
   function move(from: number, to: number) {
     if (from === to || to < 0 || to >= products.length) return;
     const next = [...products];
@@ -1825,8 +1865,7 @@ function ComparisonWorkbench({ products, onChange, onShare }: { products: Produc
     <section className="comparison-workbench panel" aria-label="对比工作台">
       <div className="comparison-workbench-head">
         <div>
-          <span>对比工作台</span>
-          <h2>调整顺序，聚焦真正差异</h2>
+          <h2>商品对比表</h2>
         </div>
         <div className="comparison-tools">
           <button className={onlyDifferences ? "active" : ""} onClick={() => setOnlyDifferences((value) => !value)}>
@@ -1880,304 +1919,31 @@ function ComparisonWorkbench({ products, onChange, onShare }: { products: Produc
         ))}
       </div>
       <details className="dimension-matrix" open>
-        <summary>规格维度 {onlyDifferences ? `· ${visibleDimensions.length} 项差异` : `· ${dimensions.length} 项`}</summary>
-        {visibleDimensions.length ? (
+        <summary>价格与规格 {onlyDifferences ? `· ${visibleRows.length} 项差异` : `· ${rows.length} 项`}</summary>
+        {visibleRows.length ? (
           <div className="dimension-table">
             <div className="dimension-row dimension-head" style={matrixColumns}>
               <b>规格</b>
               {products.map((product, index) => (
-                <span key={index}>候选 {index + 1}</span>
+                <span key={index}>{product.title || `候选 ${index + 1}`}</span>
               ))}
             </div>
-            {visibleDimensions.map((dimension) => (
-              <div className="dimension-row" style={matrixColumns} key={dimension}>
-                <b>{dimension}</b>
-                {products.map((product, index) => (
-                  <span key={index}>{product.specs?.[dimension] || "未提供"}</span>
+            {visibleRows.map((row, i) => (
+              <div className="dimension-row" style={matrixColumns} key={i}>
+                <b>{row.label}</b>
+                {row.values.map((value, index) => (
+                  <span key={index}>{value}</span>
                 ))}
               </div>
             ))}
           </div>
         ) : (
-          <p>当前候选没有可比较的规格差异，请补充结构化规格。</p>
+          <p>{rows.length ? "已录入的价格与规格均相同。" : "尚未录入可对比的规格。"}</p>
         )}
       </details>
     </section>
   );
 }
-function MonitorGroupField({ monitor, onSave }: { monitor: Monitor; onSave: (monitor: Monitor, value: string) => Promise<void> }) {
-  const persisted = monitor.group_name || "默认分组";
-  const [value, setValue] = useState(persisted);
-  useEffect(() => setValue(persisted), [persisted]);
-  async function commit() {
-    const normalized = value.trim() || "默认分组";
-    setValue(normalized);
-    if (normalized !== persisted) await onSave(monitor, normalized);
-  }
-  return (
-    <input
-      aria-label="监控分组"
-      value={value}
-      onChange={(event) => setValue(event.target.value)}
-      onBlur={() => void commit()}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") event.currentTarget.blur();
-      }}
-    />
-  );
-}
-
-function SavingsCenter({ monitors, products, monitorProduct, targetPrice, onMonitorProduct, onTargetPrice, onCreate, onAction, onRefresh }: { monitors: Monitor[]; products: Product[]; monitorProduct: number; targetPrice: number; onMonitorProduct: (value: number) => void; onTargetPrice: (value: number) => void; onCreate: (event: FormEvent) => void; onAction: (monitor: Monitor, action: "toggle" | "price" | "delete") => Promise<void>; onRefresh: () => Promise<void> }) {
-  type BudgetPool = {
-    pool_id: string;
-    name: string;
-    target_amount: number;
-    spent_amount: number;
-    currency: string;
-  };
-  type Saving = {
-    entry_id: string;
-    title: string;
-    amount: number;
-    source_type: string;
-    occurred_at: string;
-  };
-  type CalendarDay = {
-    day: string;
-    observations: number;
-    lowest_price: number;
-    average_price: number;
-  };
-  const [pools, setPools] = useState<BudgetPool[]>([]),
-    [savings, setSavings] = useState<{ items: Saving[]; total: number }>({
-      items: [],
-      total: 0,
-    }),
-    [calendar, setCalendar] = useState<CalendarDay[]>([]);
-  const [poolName, setPoolName] = useState("本月购物预算"),
-    [poolTarget, setPoolTarget] = useState(5000);
-  async function load() {
-    const [nextPools, nextSavings, nextCalendar] = await Promise.all([request<{ items: BudgetPool[] }>("/api/v1/shopping/budget-pools"), request<typeof savings>("/api/v1/shopping/savings"), request<{ days: CalendarDay[] }>("/api/v1/shopping/price-calendar?days=90")]);
-    setPools(nextPools.items);
-    setSavings(nextSavings);
-    setCalendar(nextCalendar.days);
-  }
-  useEffect(() => {
-    void load();
-  }, []);
-  async function savePreference(monitor: Monitor, field: "group_name" | "frequency", value: string) {
-    await request(`/api/v1/shopping/monitors/${monitor.monitor_id}/preference`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        group_name: field === "group_name" ? value : monitor.group_name || "默认分组",
-        frequency: field === "frequency" ? value : monitor.frequency || "daily",
-      }),
-    });
-    await onRefresh();
-  }
-  async function createPool(event: FormEvent) {
-    event.preventDefault();
-    await request("/api/v1/shopping/budget-pools", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: poolName,
-        target_amount: poolTarget,
-        currency: "CNY",
-      }),
-    });
-    await load();
-  }
-  return (
-    <section className="page-section">
-      <PageTitle icon={<Bell size={22} />} title="省钱中心" subtitle="管理目标价、提醒节奏、购物预算和真实节省记录。" />
-      <div className="savings-kpis">
-        <article>
-          <span>累计节省</span>
-          <strong>{money(savings.total)}</strong>
-        </article>
-        <article>
-          <span>运行中监控</span>
-          <strong>{monitors.filter((item) => item.status !== "paused").length}</strong>
-        </article>
-        <article>
-          <span>预算池</span>
-          <strong>{pools.length}</strong>
-        </article>
-        <article>
-          <span>90 天价格观测</span>
-          <strong>{calendar.reduce((sum, item) => sum + Number(item.observations), 0)}</strong>
-        </article>
-      </div>
-      <div className="savings-layout">
-        <div>
-          <section className="panel">
-            <div className="section-heading">
-              <div>
-                <span>价格任务</span>
-                <h2>监控分组与频率</h2>
-              </div>
-            </div>
-            {monitors.length ? (
-              <div className="savings-monitors">
-                {monitors.map((monitor) => (
-                  <article key={monitor.monitor_id}>
-                    <div>
-                      <strong>{monitor.product.title}</strong>
-                      <span>
-                        当前 {money(monitor.current_final_price)} · 目标 {money(monitor.target_price)} · 至 {date(monitor.expires_at)}
-                      </span>
-                    </div>
-                    <MonitorGroupField monitor={monitor} onSave={(item, value) => savePreference(item, "group_name", value)} />
-                    <select aria-label="提醒频率" value={monitor.frequency || "daily"} onChange={(event) => void savePreference(monitor, "frequency", event.target.value)}>
-                      <option value="realtime">实时</option>
-                      <option value="daily">每日汇总</option>
-                      <option value="weekly">每周汇总</option>
-                    </select>
-                    <div className="row-actions">
-                      <button title={monitor.status === "paused" ? "继续" : "暂停"} onClick={() => void onAction(monitor, "toggle")}>
-                        {monitor.status === "paused" ? <Play size={14} /> : <Pause size={14} />}
-                      </button>
-                      <button onClick={() => void onAction(monitor, "price")}>改价</button>
-                      <button className="danger" onClick={() => void onAction(monitor, "delete")}>
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <Empty text="还没有价格监控" />
-            )}
-          </section>
-          <section className="panel price-calendar">
-            <h2>价格日历</h2>
-            {calendar.length ? (
-              <div>
-                {calendar.map((item) => (
-                  <article key={item.day} title={`${item.observations} 条来源记录，均价 ${money(item.average_price)}`}>
-                    <span>{item.day.slice(5)}</span>
-                    <b>{money(item.lowest_price)}</b>
-                    <small>{item.observations} 条</small>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <Empty text="采集真实价格后，这里会形成按日记录" />
-            )}
-          </section>
-          <section className="panel savings-ledger">
-            <h2>节省明细账</h2>
-            {savings.items.length ? (
-              savings.items.map((item) => (
-                <article key={item.entry_id}>
-                  <div>
-                    <strong>{item.title}</strong>
-                    <span>
-                      {item.source_type} · {date(item.occurred_at)}
-                    </span>
-                  </div>
-                  <b>+{money(item.amount)}</b>
-                </article>
-              ))
-            ) : (
-              <Empty text="完成有差额的购买或保价后自动记账" />
-            )}
-          </section>
-        </div>
-        <aside>
-          <form className="panel compact-form" onSubmit={onCreate}>
-            <h3>新建价格监控</h3>
-            <label>
-              商品
-              <select value={monitorProduct} onChange={(event) => onMonitorProduct(Number(event.target.value))}>
-                {products.map((product, index) => (
-                  <option key={index} value={index}>
-                    {product.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              目标到手价
-              <input type="number" min={0} value={targetPrice} onChange={(event) => onTargetPrice(Number(event.target.value))} />
-            </label>
-            <button className="primary-button" disabled={!products.length}>
-              <Bell size={16} />
-              开始监控
-            </button>
-          </form>
-          <form className="panel compact-form" onSubmit={createPool}>
-            <h3>创建预算池</h3>
-            <label>
-              名称
-              <input value={poolName} onChange={(event) => setPoolName(event.target.value)} />
-            </label>
-            <label>
-              目标金额
-              <input type="number" min={1} value={poolTarget} onChange={(event) => setPoolTarget(Number(event.target.value))} />
-            </label>
-            <button className="primary-button">
-              <Plus size={16} />
-              创建预算池
-            </button>
-          </form>
-          <section className="panel budget-pools">
-            <h3>我的预算</h3>
-            {pools.map((pool) => (
-              <article key={pool.pool_id}>
-                <div>
-                  <strong>{pool.name}</strong>
-                  <span>
-                    {money(pool.spent_amount)} / {money(pool.target_amount)}
-                  </span>
-                </div>
-                <progress max={pool.target_amount} value={pool.spent_amount} />
-              </article>
-            ))}
-          </section>
-        </aside>
-      </div>
-    </section>
-  );
-}
-
-function MonitorControls({ monitors, onAction }: { monitors: Monitor[]; onAction: (monitor: Monitor, action: "toggle" | "price" | "delete") => Promise<void> }) {
-  if (!monitors.length) return null;
-  return (
-    <section className="monitor-controls panel">
-      <div className="section-heading">
-        <div>
-          <span>任务管理</span>
-          <h2>调整正在运行的监控</h2>
-        </div>
-      </div>
-      <div>
-        {monitors.map((monitor) => (
-          <article key={monitor.monitor_id}>
-            <div>
-              <strong>{monitor.product.title}</strong>
-              <span>
-                目标 {money(monitor.target_price)} · {monitor.status === "paused" ? "已暂停" : "运行中"}
-              </span>
-            </div>
-            <div className="row-actions">
-              <button title={monitor.status === "paused" ? "继续监控" : "暂停监控"} onClick={() => void onAction(monitor, "toggle")}>
-                {monitor.status === "paused" ? <Play size={15} /> : <Pause size={15} />}
-              </button>
-              <button onClick={() => void onAction(monitor, "price")}>改目标价</button>
-              <button className="danger" title="删除监控" onClick={() => void onAction(monitor, "delete")}>
-                <Trash2 size={15} />
-              </button>
-            </div>
-          </article>
-        ))}
-      </div>
-    </section>
-  );
-}
-
 function SavedWork({ reports, comparisons, onOpenReport, onOpenComparison, onDeleteComparison, onShareReport, onShareComparison }: { reports: SavedReport[]; comparisons: SavedComparison[]; onOpenReport: (report: SavedReport) => void; onOpenComparison: (comparison: SavedComparison) => void; onDeleteComparison: (id: string) => Promise<void>; onShareReport: (report: SavedReport) => void; onShareComparison: (comparison: SavedComparison) => void }) {
   return (
     <section className="page-section">
@@ -2245,143 +2011,6 @@ function SavedWork({ reports, comparisons, onOpenReport, onOpenComparison, onDel
   );
 }
 
-function SettingsPanel({ profile, budget, preferences, llmConfig, onProfile, onBudget, onPreferences, onSubmit, onSaveLLM, onTestLLM, onDeleteLLM }: { profile: ShoppingProfile; budget: number; preferences: NotificationPreference; llmConfig: UserLLMConfig; onProfile: (value: ShoppingProfile) => void; onBudget: (value: number) => void; onPreferences: (value: NotificationPreference) => void; onSubmit: (event: FormEvent) => Promise<void>; onSaveLLM: (payload: Record<string, unknown>) => Promise<void>; onTestLLM: () => Promise<void>; onDeleteLLM: () => Promise<void> }) {
-  const list = (value: string) =>
-    value
-      .split(/[,，\n]/)
-      .map((item) => item.trim())
-      .filter(Boolean);
-  const [apiKey, setApiKey] = useState("");
-  const [baseUrl, setBaseUrl] = useState(llmConfig.base_url);
-  const [model, setModel] = useState(llmConfig.model || "gpt-5.6-sol");
-  const [visionModel, setVisionModel] = useState(llmConfig.vision_model || "gpt-5.6-sol");
-  const [wireApi, setWireApi] = useState(llmConfig.wire_api || "responses");
-  useEffect(() => { setBaseUrl(llmConfig.base_url); setModel(llmConfig.model || "gpt-5.6-sol"); setVisionModel(llmConfig.vision_model || "gpt-5.6-sol"); setWireApi(llmConfig.wire_api || "responses"); }, [llmConfig.base_url, llmConfig.model, llmConfig.vision_model, llmConfig.wire_api]);
-  return (
-    <section className="page-section">
-      <PageTitle icon={<Settings size={22} />} title="偏好设置" subtitle="让每次推荐都结合你的预算、已有设备和可接受风险。" />
-      <form className="settings-grid" onSubmit={onSubmit}>
-        <section className="panel compact-form">
-          <h3>购物档案</h3>
-          <label>
-            常用预算
-            <input type="number" min={0} value={budget} onChange={(event) => onBudget(Number(event.target.value))} />
-          </label>
-          <label>
-            已有设备
-            <textarea value={profile.devices.join("，")} onChange={(event) => onProfile({ ...profile, devices: list(event.target.value) })} placeholder="MacBook Pro，iPhone 15" />
-          </label>
-          <label>
-            偏好品牌
-            <textarea
-              value={profile.brand_preferences.join("，")}
-              onChange={(event) =>
-                onProfile({
-                  ...profile,
-                  brand_preferences: list(event.target.value),
-                })
-              }
-              placeholder="Apple，Sony"
-            />
-          </label>
-          <label>
-            关注因素
-            <textarea
-              value={profile.sensitivities.join("，")}
-              onChange={(event) =>
-                onProfile({
-                  ...profile,
-                  sensitivities: list(event.target.value),
-                })
-              }
-              placeholder="重量，续航，售后"
-            />
-          </label>
-          <label>
-            可接受风险
-            <select value={profile.acceptable_risk} onChange={(event) => onProfile({ ...profile, acceptable_risk: event.target.value })}>
-              <option value="low">只接受低风险</option>
-              <option value="medium">可接受适度风险</option>
-              <option value="high">价格优先</option>
-            </select>
-          </label>
-        </section>
-        <section className="panel compact-form">
-          <h3>提醒方式</h3>
-          <label className="toggle-row">
-            <input
-              type="checkbox"
-              checked={preferences.in_app_enabled}
-              onChange={(event) =>
-                onPreferences({
-                  ...preferences,
-                  in_app_enabled: event.target.checked,
-                })
-              }
-            />
-            <span>站内提醒</span>
-          </label>
-          <label className="toggle-row">
-            <input
-              type="checkbox"
-              checked={preferences.email_enabled}
-              onChange={(event) =>
-                onPreferences({
-                  ...preferences,
-                  email_enabled: event.target.checked,
-                })
-              }
-            />
-            <span>邮件提醒</span>
-          </label>
-          <div className="quiet-grid">
-            <label>
-              静默开始
-              <input
-                type="time"
-                value={preferences.quiet_start || ""}
-                onChange={(event) =>
-                  onPreferences({
-                    ...preferences,
-                    quiet_start: event.target.value || null,
-                  })
-                }
-              />
-            </label>
-            <label>
-              静默结束
-              <input
-                type="time"
-                value={preferences.quiet_end || ""}
-                onChange={(event) =>
-                  onPreferences({
-                    ...preferences,
-                    quiet_end: event.target.value || null,
-                  })
-                }
-              />
-            </label>
-          </div>
-          <p className="settings-note">静默时段仍会记录降价事件，但不会发送外部通知。</p>
-          <button className="primary-button">
-            <Save size={17} />
-            保存设置
-          </button>
-        </section>
-        <section className="panel compact-form user-llm-panel">
-          <div className="settings-section-title"><div><h3>我的 LLM 配置</h3><p>智能对比必须使用你自己的模型额度，平台不会看到原始 Key。</p></div><span className={llmConfig.last_test_status === "ok" && llmConfig.configured && llmConfig.enabled ? "config-status ready" : "config-status"}>{llmConfig.last_test_status === "ok" && llmConfig.configured && llmConfig.enabled ? "连接可用" : llmConfig.configured ? "等待测试" : "尚未配置"}</span></div>
-          <label>API Key<input type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={llmConfig.api_key_hint ? `已配置 ${llmConfig.api_key_hint}，留空保持不变` : "OpenAI API Key，例如 sk-..."} /></label>
-          <label>Base URL<input type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.openai.com/v1" /></label>
-          <div className="field-grid user-llm-fields"><label>文本模型<input value={model} onChange={(event) => setModel(event.target.value)} placeholder="例如 gpt-5" /></label><label>视觉模型<input value={visionModel} onChange={(event) => setVisionModel(event.target.value)} placeholder="例如 gpt-5" /></label><label>协议<select value={wireApi} onChange={(event) => setWireApi(event.target.value)}><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select></label></div>
-          <p className="settings-note">个人配置用于购物 Agent、决策报告和在线截图识别。未配置或测试失败时，智能对比不会运行，也不会回退到平台 Key；本地 OCR 和手动商品编辑仍可使用。Key 只加密存储，日志不会记录原文。</p>
-          <div className="user-llm-actions"><button type="button" className="primary-button" onClick={() => { setApiKey(""); void onSaveLLM({ api_key: apiKey || undefined, base_url: baseUrl, model, vision_model: visionModel, wire_api: wireApi, enabled: true }); }}><Save size={16} />保存并启用</button><button type="button" className="soft-button" disabled={!llmConfig.configured} onClick={() => void onTestLLM()}><CheckCircle2 size={16} />测试连接</button><button type="button" className="danger-button" disabled={!llmConfig.configured} onClick={() => void onDeleteLLM()}><Trash2 size={16} />清除配置</button></div>
-          {llmConfig.last_test_status && <small className="llm-test-result">上次测试：{llmConfig.last_test_status === "ok" ? "成功" : "失败"}{llmConfig.last_test_at ? ` · ${new Date(llmConfig.last_test_at).toLocaleString("zh-CN")}` : ""}</small>}
-        </section>
-      </form>
-    </section>
-  );
-}
-
 function AccountProfilePanel({ onName }: { onName: (name: string) => void }) {
   type Profile = {
     display_name: string;
@@ -2397,32 +2026,28 @@ function AccountProfilePanel({ onName }: { onName: (name: string) => void }) {
     [audits, setAudits] = useState<Array<{ audit_id: string; action: string; created_at: string }>>([]),
     [avatar, setAvatar] = useState(""),
     [notice, setNotice] = useState("");
+  const { busy, error, run } = useShoppingAction();
   async function load() {
     const [next, linked, history] = await Promise.all([request<Profile>("/api/v1/auth/profile"), request<{ bindings: typeof bindings }>("/api/v1/auth/bindings"), request<{ items: typeof audits }>("/api/v1/auth/audits")]);
     setProfile(next);
     setBindings(linked.bindings);
     setAudits(history.items);
     if (next.avatar_url) {
-      const response = await fetch(next.avatar_url, {
+      const response = await fetch(apiUrl(next.avatar_url), {
         headers: {
           Authorization: `Bearer ${localStorage.getItem("valuesee-token") || ""}`,
         },
       });
       if (response.ok) {
         const url = URL.createObjectURL(await response.blob());
-        setAvatar((old) => {
-          if (old) URL.revokeObjectURL(old);
-          return url;
-        });
+        setAvatar(url);
       }
     }
   }
   useEffect(() => {
     void load().catch(() => setNotice("个人资料读取失败。"));
-    return () => {
-      if (avatar) URL.revokeObjectURL(avatar);
-    };
   }, []);
+  useEffect(() => () => { if (avatar) URL.revokeObjectURL(avatar); }, [avatar]);
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!profile) return;
@@ -2448,16 +2073,17 @@ function AccountProfilePanel({ onName }: { onName: (name: string) => void }) {
   }
   if (!profile)
     return (
-      <section className="page-section">
+      <section className="page-section account-service">
         <PageTitle icon={<UserRound size={22} />} title="个人资料" subtitle="管理公开昵称与本地化偏好。" />
         <div className="panel">
-          <Empty text={notice || "正在读取资料"} />
+          <Empty text={error || notice || "正在读取资料"} />{notice && <button className="service-outline" onClick={() => void run(load)}>重新读取</button>}
         </div>
       </section>
     );
   return (
-    <section className="page-section">
+    <section className="page-section account-service">
       <PageTitle icon={<UserRound size={22} />} title="个人资料" subtitle="管理头像、昵称、本地化偏好和真实账户绑定。" />
+      {error && <p role="alert" className="service-feedback">{error}</p>}
       {notice && (
         <div className="toast">
           <CheckCircle2 size={16} />
@@ -2465,13 +2091,13 @@ function AccountProfilePanel({ onName }: { onName: (name: string) => void }) {
         </div>
       )}
       <div className="profile-settings-grid">
-        <form className="panel compact-form" onSubmit={save}>
+        <form className="panel compact-form" onSubmit={event => { event.preventDefault(); void run(() => save(event)); }}>
           <div className="avatar-editor">
             {avatar ? <img src={avatar} alt="当前头像" /> : <UserRound size={32} />}
             <label>
               <Camera size={15} />
               更换头像
-              <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => event.target.files?.[0] && void upload(event.target.files[0])} />
+              <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) void run(() => upload(file)); }} />
             </label>
           </div>
           <label>
@@ -2497,7 +2123,7 @@ function AccountProfilePanel({ onName }: { onName: (name: string) => void }) {
               ))}
             </select>
           </label>
-          <button className="primary-button">
+          <button className="primary-button" disabled={busy}>
             <Save size={15} />
             保存资料
           </button>
@@ -3003,6 +2629,8 @@ function SecurityPanel({ onLoggedOut }: { onLoggedOut: () => void }) {
   } | null>(null);
   const [sessions, setSessions] = useState<AccountSession[]>([]);
   const [notice, setNotice] = useState("");
+  const [verifyPreview, setVerifyPreview] = useState("");
+  const { busy, error, run } = useShoppingAction();
   const load = async () => {
     const [me, active] = await Promise.all([request<{ user: { email?: string; email_verified?: boolean } }>("/api/v1/auth/me"), request<AccountSession[]>("/api/v1/auth/sessions")]);
     setUser(me.user);
@@ -3022,8 +2650,10 @@ function SecurityPanel({ onLoggedOut }: { onLoggedOut: () => void }) {
     }
   }
   async function verifyEmail() {
-    await request("/api/v1/auth/email/verify/request", { method: "POST" });
-    setNotice("验证邮件已发送，请在 24 小时内完成。");
+    setVerifyPreview("");
+    const result = await request<{ verification_token?: string }>("/api/v1/auth/email/verify/request", { method: "POST" });
+    setVerifyPreview(result.verification_token || "");
+    setNotice(result.verification_token ? "本地预览的验证链接已生成。" : "验证邮件已发送，请在 24 小时内完成。");
   }
   async function exportData() {
     const data = await request<Record<string, unknown>>("/api/v1/auth/export");
@@ -3047,7 +2677,7 @@ function SecurityPanel({ onLoggedOut }: { onLoggedOut: () => void }) {
   }
   if (!localStorage.getItem("valuesee-token"))
     return (
-      <section className="page-section">
+      <section className="page-section account-service">
         <PageTitle icon={<ShieldCheck size={22} />} title="账户与数据安全" subtitle="登录后管理设备、邮箱和个人数据。" />
         <div className="panel">
           <Empty text="请先登录账户" />
@@ -3055,8 +2685,9 @@ function SecurityPanel({ onLoggedOut }: { onLoggedOut: () => void }) {
       </section>
     );
   return (
-    <section className="page-section">
+    <section className="page-section account-service">
       <PageTitle icon={<ShieldCheck size={22} />} title="账户与数据安全" subtitle="控制登录设备、身份验证和数据生命周期。" />
+      {error && <p className="service-feedback" role="alert">{error}</p>}
       {notice && (
         <div className="toast">
           <CheckCircle2 size={16} />
@@ -3071,15 +2702,16 @@ function SecurityPanel({ onLoggedOut }: { onLoggedOut: () => void }) {
             <b className={user?.email_verified ? "verified" : ""}>{user?.email_verified ? "已验证" : "未验证"}</b>
           </div>
           {!user?.email_verified && (
-            <button className="soft-button" onClick={() => void verifyEmail()}>
+            <button className="soft-button" disabled={busy || !user} onClick={() => void run(verifyEmail)}>
               发送验证邮件
             </button>
           )}
-          <button className="soft-button" onClick={() => void exportData()}>
+          {verifyPreview && <a href={"/?" + new URLSearchParams({ verify_token: verifyPreview })}>打开本地邮箱验证链接</a>}
+          <button className="soft-button" disabled={busy} onClick={() => void run(exportData)}>
             <Download size={16} />
             导出我的数据
           </button>
-          <button className="danger-button" onClick={() => void deleteAccount()}>
+          <button className="danger-button" disabled={busy} onClick={() => void run(deleteAccount)}>
             <Trash2 size={16} />
             永久注销账户
           </button>
@@ -3100,7 +2732,7 @@ function SecurityPanel({ onLoggedOut }: { onLoggedOut: () => void }) {
                   </span>
                 </div>
                 {item.status === "active" && (
-                  <button title="退出该设备" onClick={() => void revoke(item)}>
+                  <button title="退出该设备" disabled={busy} onClick={() => void run(() => revoke(item))}>
                     <LogOut size={16} />
                   </button>
                 )}
@@ -3189,287 +2821,23 @@ function MembershipPanel() {
   );
 }
 
-function PurchaseCenter({ purchases, products, purchaseProduct, paidPrice, onPurchaseProduct, onPaidPrice, onCreate, onRefresh }: { purchases: Purchase[]; products: Product[]; purchaseProduct: number; paidPrice: number; onPurchaseProduct: (value: number) => void; onPaidPrice: (value: number) => void; onCreate: (event: FormEvent) => void; onRefresh: () => Promise<void> }) {
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [openTicket, setOpenTicket] = useState<SupportTicket | null>(null);
-  const [attachments, setAttachments] = useState<
-    Record<
-      string,
-      Array<{
-        attachment_id: string;
-        original_name: string;
-        attachment_type: string;
-      }>
-    >
-  >({});
-  const [attachmentKinds, setAttachmentKinds] = useState<Record<string, string>>({});
-  const [notice, setNotice] = useState("");
-  const loadTickets = async () => setTickets(await request<SupportTicket[]>("/api/v1/shopping/support/tickets"));
+function AccountMenu({ name, onClose, onSettings, onSwitch, onLogout }: { name: string; onSwitch: () => void; onClose: () => void; onSettings: () => void; onLogout: () => Promise<void> }) {
+  const { busy, error, run } = useShoppingAction();
+  const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    void loadTickets().catch(() => undefined);
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close();
   }, []);
-  async function loadAttachments(purchaseId: string) {
-    const rows = await request<
-      Array<{
-        attachment_id: string;
-        original_name: string;
-        attachment_type: string;
-      }>
-    >(`/api/v1/shopping/purchases/${encodeURIComponent(purchaseId)}/attachments`);
-    setAttachments((current) => ({ ...current, [purchaseId]: rows }));
-  }
-  async function upload(purchaseId: string, file: File) {
-    const form = new FormData();
-    form.append("file", file);
-    const type = attachmentKinds[purchaseId] || (file.type === "application/pdf" ? "invoice" : "evidence");
-    await request(`/api/v1/shopping/purchases/${encodeURIComponent(purchaseId)}/attachments?attachment_type=${type}`, { method: "POST", body: form });
-    await loadAttachments(purchaseId);
-    setNotice("凭证已安全保存。");
-  }
-  async function downloadAttachment(path: string, name: string) {
-    const headers = new Headers();
-    const token = localStorage.getItem("valuesee-token");
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-    const response = await fetch(apiUrl(path), { headers });
-    if (!response.ok) throw new Error("附件下载失败");
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = name;
-    anchor.click();
-    URL.revokeObjectURL(url);
-  }
-  useEffect(() => {
-    const handleAttachmentClick = (event: MouseEvent) => {
-      const target = (event.target as HTMLElement).closest<HTMLAnchorElement>('a[href*="/api/v1/shopping/attachments/"]');
-      if (!target) return;
-      event.preventDefault();
-      void downloadAttachment(target.getAttribute("href") || "", target.textContent?.trim() || "attachment");
-    };
-    document.addEventListener("click", handleAttachmentClick);
-    return () => document.removeEventListener("click", handleAttachmentClick);
-  }, []);
-  async function updateStatus(purchaseId: string, status: string) {
-    await request(`/api/v1/shopping/purchases/${encodeURIComponent(purchaseId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
-    await onRefresh();
-  }
-  async function savePriceProtection(purchase: Purchase) {
-    const amount = Number(window.prompt("请输入平台实际退回的保价金额", "0"));
-    if (!Number.isFinite(amount) || amount <= 0) return;
-    await request(`/api/v1/shopping/purchases/${encodeURIComponent(purchase.purchase_id)}/price-protection`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "succeeded", requested_amount: amount, approved_amount: amount, notes: "用户根据平台保价结果手动确认" }),
-    });
-    await updateStatus(purchase.purchase_id, "completed");
-    setNotice(`已记录保价节省 ${money(amount)}，来源标记为用户自报。`);
-  }
-  async function downloadCalendar() {
-    const headers = new Headers();
-    const token = localStorage.getItem("valuesee-token");
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-    const response = await fetch("/api/v1/shopping/purchases/calendar.ics", { headers });
-    if (!response.ok) throw new Error("日历导出失败");
-    const url = URL.createObjectURL(await response.blob());
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "valuesee-shopping.ics";
-    anchor.click();
-    URL.revokeObjectURL(url);
-  }
-  async function createTicket(purchase: Purchase) {
-    const subject = window.prompt("问题标题，例如：商品降价需要保价帮助");
-    if (!subject?.trim()) return;
-    const content = window.prompt("请描述问题和希望获得的帮助");
-    if (!content?.trim()) return;
-    await request("/api/v1/shopping/support/tickets", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        purchase_id: purchase.purchase_id,
-        category: "after_sales",
-        subject,
-        content,
-      }),
-    });
-    await loadTickets();
-    setNotice("客服工单已创建。");
-  }
-  async function open(id: string) {
-    setOpenTicket(await request<SupportTicket>(`/api/v1/shopping/support/tickets/${encodeURIComponent(id)}`));
-  }
-  async function reply() {
-    if (!openTicket) return;
-    const content = window.prompt("回复客服");
-    if (!content?.trim()) return;
-    const updated = await request<SupportTicket>(`/api/v1/shopping/support/tickets/${encodeURIComponent(openTicket.ticket_id)}/messages`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
-    });
-    setOpenTicket(updated);
-    await loadTickets();
-  }
-  async function updateTicket(status: "open" | "closed", satisfaction?: number) {
-    if (!openTicket) return;
-    const updated = await request<SupportTicket>(`/api/v1/shopping/support/tickets/${encodeURIComponent(openTicket.ticket_id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, satisfaction }) });
-    setOpenTicket(updated);
-    await loadTickets();
-  }
-  return (
-    <section className="page-section">
-      <PageTitle icon={<Receipt size={22} />} title="订单与售后" subtitle="从购买记录、凭证归档到保价和客服协同集中管理。" />
-      {notice && (
-        <div className="toast">
-          <CheckCircle2 size={16} />
-          {notice}
-        </div>
-      )}
-      <div className="management-grid">
-        <form className="panel compact-form" onSubmit={onCreate}>
-          <h3>记录一笔购买</h3>
-          <label>
-            商品
-            <select value={purchaseProduct} onChange={(e) => onPurchaseProduct(Number(e.target.value))}>
-              {products.map((p, i) => (
-                <option key={i} value={i}>
-                  {p.title}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            实际支付
-            <input type="number" min={0} value={paidPrice || products[purchaseProduct]?.price || 0} onChange={(e) => onPaidPrice(Number(e.target.value))} />
-          </label>
-          <button className="primary-button" disabled={!products.length}>
-            <Receipt size={17} />
-            保存购买
-          </button>
-        </form>
-        <div className="panel list-panel">
-          <h3>
-            购买记录 <span>{purchases.length}</span>
-            <button className="soft-button" type="button" onClick={() => void downloadCalendar()}><Download size={14} />导出提醒日历</button>
-          </h3>
-          {purchases.length ? (
-            purchases.map((item) => (
-              <article className="purchase-card" key={item.purchase_id}>
-                <div className="purchase-head">
-                  <strong>{item.product.title}</strong>
-                  <b>{money(item.paid_price)}</b>
-                </div>
-                <span>
-                  {item.platform || "平台待确认"} · 购买于 {date(item.purchased_at)}
-                </span>
-                <div className="deadline-row">
-                  <i>保价至 {date(item.price_protection_deadline)}</i>
-                  <i>退货至 {date(item.return_deadline)}</i>
-                  <i>保修至 {date(item.warranty_deadline)}</i>
-                </div>
-                <div className="purchase-actions">
-                  <select value={item.status} onChange={(e) => void updateStatus(item.purchase_id, e.target.value)}>
-                    <option value="active">已购买</option>
-                    <option value="received">已收货</option>
-                    <option value="price_protection">保价中</option>
-                    <option value="returning">退货中</option>
-                    <option value="returned">已退货</option>
-                    <option value="warranty">保修中</option>
-                    <option value="completed">已完成</option>
-                  </select>
-                  <select aria-label="凭证类型" value={attachmentKinds[item.purchase_id] || "evidence"} onChange={(event) => setAttachmentKinds((current) => ({ ...current, [item.purchase_id]: event.target.value }))}>
-                    <option value="evidence">通用凭证</option><option value="invoice">发票</option><option value="order">订单截图</option><option value="price_protection">保价证据</option><option value="return">退货材料</option><option value="warranty">保修材料</option>
-                  </select>
-                  <label className="soft-button">
-                    <Paperclip size={15} />
-                    上传凭证
-                    <input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(e) => e.target.files?.[0] && void upload(item.purchase_id, e.target.files[0])} />
-                  </label>
-                  <button className="soft-button" type="button" onClick={() => void savePriceProtection(item)}><Receipt size={15} />记录保价成功</button>
-                  <button
-                    className="soft-button"
-                    onClick={() => {
-                      void loadAttachments(item.purchase_id);
-                      void createTicket(item);
-                    }}
-                  >
-                    <LifeBuoy size={15} />
-                    联系客服
-                  </button>
-                </div>
-                {attachments[item.purchase_id]?.length > 0 && (
-                  <div className="attachment-list">
-                    {attachments[item.purchase_id].map((file) => (
-                      <a key={file.attachment_id} href={`/api/v1/shopping/attachments/${file.attachment_id}/download`} target="_blank" rel="noreferrer">
-                        <Paperclip size={13} />
-                        <span>{file.attachment_type} · {file.original_name}</span>
-                      </a>
-                    ))}
-                  </div>
-                )}
-              </article>
-            ))
-          ) : (
-            <Empty text="还没有购买记录" />
-          )}
-        </div>
-      </div>
-      <section className="panel support-center">
-        <div className="section-heading">
-          <div>
-            <span>售后协同</span>
-            <h2>客服工单</h2>
-          </div>
-          <LifeBuoy size={22} />
-        </div>
-        {tickets.length ? (
-          tickets.map((ticket) => (
-            <button key={ticket.ticket_id} onClick={() => void open(ticket.ticket_id)}>
-              <div>
-                <strong>{ticket.subject}</strong>
-                <span>
-                  {ticket.category} · 更新于 {date(ticket.updated_at)}
-                </span>
-              </div>
-              <b>{ticket.status}</b>
-            </button>
-          ))
-        ) : (
-          <Empty text="还没有客服工单" />
-        )}
-      </section>
-      {openTicket && (
-        <div className="ticket-dialog panel">
-          <button className="detail-close" title="关闭" onClick={() => setOpenTicket(null)}>
-            <Trash2 size={16} />
-          </button>
-          <h2>{openTicket.subject}</h2>
-          <span>{openTicket.status}</span>
-          {openTicket.sla_due_at && <small>服务目标：{date(openTicket.sla_due_at)}前响应 {openTicket.first_response_at ? "· 已首次响应" : "· 等待响应"}</small>}
-          <div className="ticket-messages">
-            {openTicket.messages?.map((message) => (
-              <article className={message.actor_role} key={message.message_id}>
-                <b>{message.actor_role === "admin" ? "ValuSee 客服" : "我"}</b>
-                <p>{message.content}</p>
-                <small>{date(message.created_at)}</small>
-              </article>
-            ))}
-          </div>
-          <button className="primary-button" onClick={() => void reply()}>
-            继续回复
-          </button>
-          {openTicket.status === "closed" ? <button className="soft-button" onClick={() => void updateTicket("open")}>重新打开</button> : <button className="soft-button" onClick={() => void updateTicket("closed")}>关闭工单</button>}
-          {openTicket.status === "closed" && <div className="ticket-rating"><span>服务评分</span>{[1, 2, 3, 4, 5].map((score) => <button className={openTicket.satisfaction === score ? "active" : ""} key={score} onClick={() => void updateTicket("closed", score)}>{score}</button>)}</div>}
-        </div>
-      )}
-    </section>
-  );
+  return <dialog ref={ref} className="market-account-menu" aria-labelledby="account-menu-title" onCancel={onClose}>
+    <div><h2 id="account-menu-title">{name}</h2><button onClick={onClose}>关闭</button></div>
+    <button onClick={onSettings}><Settings size={17}/>账号设置</button>
+    <button onClick={onSwitch}>切换账户</button>
+    {error && <p role="alert">{error}</p>}
+    <button disabled={busy} onClick={() => void run(onLogout)}><LogOut size={17}/>退出登录</button>
+  </dialog>;
 }
+
 function CapturePathPanel({ onFocusLink, onUploadScreenshot }: { onFocusLink: () => void; onUploadScreenshot: () => void }) {
   return (
     <section className="product-search-panel">

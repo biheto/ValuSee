@@ -23,7 +23,7 @@ class HarnessRuntime:
         task_store.append_event(event.to_dict())
         return context
 
-    def run_graph(self, context: AgentExecutionContext, graph_runner: GraphRunner, input_state: dict[str, Any]) -> dict[str, Any]:
+    def run_graph(self, context: AgentExecutionContext, graph_runner: GraphRunner, input_state: dict[str, Any], *, events_persisted: bool = False) -> dict[str, Any]:
         context.status = "running"
         task_store.update_task(context.task_id, "running")
         event = context.events.emit(context.task_id, "task", "任务开始执行", status="running")
@@ -43,7 +43,9 @@ class HarnessRuntime:
             task_store.update_task(context.task_id, context.status, final_report)
 
             graph_events = result.get("events", [])
-            for graph_event in graph_events:
+            initial_ids = {item.event_id for item in context.events.events}
+            graph_events = [event for event in graph_events if event.get("event_id") not in initial_ids]
+            for graph_event in ([] if events_persisted else graph_events):
                 if graph_event.get("task_id"):
                     task_store.append_event(graph_event)
 

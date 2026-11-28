@@ -36,7 +36,19 @@ ValuSee 不是另一个只把商品按标价排序的比价器。它面向一次
 
 ValuSee 的目标不是替用户冲动下单，而是把一次购买需要核对的事实放到同一个地方，并让每一条价格、规格和结论都能回到来源。
 
-![ValuSee 核心能力](web/public/brand/features.png)
+## 产品预览
+
+<table>
+  <tr><th>桌面 · 购物发现</th><th>手机 · AI 导购</th></tr>
+  <tr>
+    <td width="76%"><img src="docs/assets/storefront-desktop.jpg" alt="购物发现首页，包含搜索、商品分类、摄影导购及选购场景" /></td>
+    <td width="24%"><img src="docs/assets/shopping-guide-mobile.jpg" alt="手机端 AI 导购，可输入购物需求、选择问题和查看对话历史" /></td>
+  </tr>
+</table>
+
+从首页选择一个使用场景，可以先编辑问题，再发给小值导购。如果已有商品链接或截图，可直接进入「智能对比」核对候选商品。购买后，「订单售后」把实付金额、凭证、售后期限和客服工单放在同一处。
+
+[购物发现](https://valusee.com/) · [AI 导购](https://valusee.com/?view=copilot) · [智能对比](https://valusee.com/?view=analyze) · [订单售后](https://valusee.com/?view=purchases)
 
 ## 为什么需要 ValuSee
 
@@ -113,7 +125,8 @@ ValuSee 保留每项优惠条件并展示完整算式：
 
 | 模块 | 能力 |
 | --- | --- |
-| 首页发现 | 搜索与自然语言需求入口、品类入口、历史低价与降价内容、选购指南和可信数据空状态 |
+| 购物发现 | 按品类搜商品，按使用场景挑选，从首页问题进入导购或打开对比清单 |
+| AI 导购 | 新建或切换对话、编辑草稿、停止等待回复、查看来源；登录返回后可以继续编辑原问题 |
 | 智能对比 | 多候选录入、规格编辑、SKU 匹配、优惠拆解、差异高亮、排序、保存与分享 |
 | 截图识别 | 浏览器端中英文 OCR、可选视觉模型结构化识别、低置信度提示和人工确认 |
 | 商品详情 | 稳定详情视图、价格趋势、来源报价、规格版本、评论证据、风险与替代项 |
@@ -121,7 +134,7 @@ ValuSee 保留每项优惠条件并展示完整算式：
 | 省钱中心 | 目标价格监控、监控状态、降价提醒、价格记录和累计节省结果 |
 | 收藏与足迹 | 收藏分组、搜索、批量管理、浏览历史、最近对比和关注品牌 |
 | 我的购买 | 订单、发票和附件、保价、退货、保修、耗材与续费期限管理 |
-| 消息中心 | 降价、保价、售后和系统消息，支持分类、已读状态与页面跳转 |
+| 消息中心 | 按价格、售后和系统分类，批量处理选中的消息，从客服通知打开对应工单 |
 | 家庭与账户 | 个人资料、设备档案、家庭协作、会话安全、MFA、数据导出与账号删除 |
 | 用户 LLM | 智能对比必须使用用户自己的 OpenAI 兼容文本/视觉服务；密钥加密保存，不回退到平台 Key |
 | 管理后台 | 用户与商品治理、标准商品/SKU、内容、来源状态、Prompt、Trace、成本、Benchmark 和监控任务 |
@@ -191,13 +204,7 @@ created
 | Monitor / After-sales | 执行长期价格监控和买后期限管理 |
 | Reporter | 生成结构化、可保存和可分享的决策报告 |
 
-工作流支持 checkpoint/resume、幂等重试、人工确认和调用 Trace。LLM 负责理解、归纳与解释；金额、时间和硬约束由代码规则验证。
-
-## 产品预览
-
-| 见价格 | 见变化 | 见值得 |
-| --- | --- | --- |
-| ![识别商品价格](web/public/brand/showcase-1.png) | ![跟踪价格变化](web/public/brand/showcase-2.png) | ![判断是否值得买](web/public/brand/showcase-3.png) |
+模型调用保留 Trace。用户先确认候选商品，工作流再计算金额、检查约束并生成报告。
 
 ## 技术架构
 
@@ -295,7 +302,7 @@ npm run dev
 
 复制 `.env.example` 用于本地开发；生产环境从 `.env.production.example` 创建私有配置。不要提交任何真实密钥。
 
-最小 LLM 配置：
+平台模型环境变量示例（消费者的个人模型在账户设置中配置）：
 
 ```env
 OPENAI_API_KEY=your_api_key
@@ -323,7 +330,11 @@ S3_ACCESS_KEY=...
 S3_SECRET_KEY=...
 ```
 
-用户需要在“我的 -> 我的 LLM 配置”中保存并测试自己的 OpenAI 兼容服务，测试成功后才能运行智能对比。用户密钥使用应用加密密钥加密存储，接口只返回脱敏尾号；系统会拦截指向本机和内网的 Base URL。消费者购物 Agent 与在线图片识别不会回退到平台 Key。
+进入「我的 → 购物偏好与设备档案 → 个人模型」，填写服务商的 API 地址、协议、模型名和个人 Key，保存并测试连接。连接测试通过后即可运行智能对比。更改配置后需要重新测试。密钥在服务端加密保存，浏览器只显示尾号。
+
+注册验证码、验证链接和密码重置邮件支持 SMTP 和 Resend HTTPS API。使用 SMTP 时填写 `VALUSee_SMTP_*`；选择 Resend HTTPS 时设置 `VALUSee_EMAIL_TRANSPORT=resend`、`RESEND_API_KEY` 和 `RESEND_FROM`。将 `VALUSee_PUBLIC_BASE_URL` 设为消费者能打开的前端域名。开发环境的本地邮件预览可在页面上完成验证。
+
+购物分析在常驻后端返回任务 ID，同一浏览器标签页刷新后可继续查看执行状态。在 Vercel 上，分析在当前请求内完成并返回报告，耗时受函数运行时限约束。
 
 完整变量、Cloudflare R2、Vercel、周期任务、备份恢复和安全检查见 [生产发布文档](docs/VALUSee_PRODUCTION_RELEASE.md)。
 
@@ -355,8 +366,8 @@ docker compose --env-file .env.production -f docker-compose.production.yml up -d
 后端测试：
 
 ```bash
-pytest
-ruff check app tests
+python scripts/verify_iteration.py -q
+python -m ruff check app tests --select E9,F63,F7,F82
 ```
 
 前端构建与端到端测试：
@@ -437,6 +448,12 @@ ValuSee aligns those facts before ranking candidates. It also considers the user
 - **Operational console:** canonical products/SKUs, source health, prompts, traces, model cost, benchmarks, corrections, content, users, and monitor operations.
 - **Bring your own LLM:** each user can configure an OpenAI-compatible text and vision provider with encrypted key storage and SSRF protection.
 - **Web, PWA, and extension:** responsive React client, installable public-only offline shell, and a Manifest V3 browser collector.
+
+## Using the shopping workspace
+
+Start on the storefront with a category or a question. The guide keeps editable drafts and conversation history in the current browser. Open Smart Comparison to review links or screenshots and compare candidates. After purchase, save the amount paid and attachments in Orders, then follow deadlines and support tickets from Messages. [Desktop and mobile screenshots](#产品预览)
+
+Long-running installations return a task ID so a refreshed tab can reconnect to an analysis. On Vercel, the API returns the report within the original request, subject to the function timeout.
 
 ## Browser-Assisted Capture
 
@@ -527,6 +544,8 @@ VALUSee_VISION_MODEL=your_vision_model
 
 The LLM is optional for deterministic and account workflows. Smart comparison requires each user to save and successfully test an OpenAI-compatible provider in the account UI. Keys are encrypted at rest and only a masked suffix is returned; consumer shopping agents never fall back to the platform key.
 
+Account email supports SMTP and the Resend HTTPS API. For HTTPS delivery, set `VALUSee_EMAIL_TRANSPORT=resend`, `RESEND_API_KEY` and `RESEND_FROM`. Set `VALUSee_PUBLIC_BASE_URL` to the public storefront URL for email links.
+
 See [ValuSee Production Release](docs/VALUSee_PRODUCTION_RELEASE.md) for PostgreSQL, Redis, RabbitMQ, Cloudflare R2/S3, Vercel, workers, HTTPS, secrets, backups, and release verification.
 
 ## Production With Docker
@@ -541,8 +560,8 @@ Expose only the TLS reverse proxy. PostgreSQL, Redis, RabbitMQ, and object-stora
 ## Tests
 
 ```bash
-pytest
-ruff check app tests
+python scripts/verify_iteration.py -q
+python -m ruff check app tests --select E9,F63,F7,F82
 
 cd web
 npm run build

@@ -31,3 +31,27 @@ def test_monitor_preferences_budget_pools_calendar_and_ledger_are_persisted():
         ledger = store.list_savings("owner")
         assert ledger["total"] == 200 and ledger["items"][0]["source_id"] == purchase["purchase_id"]
         assert store.list_savings("other")["items"] == []
+
+
+def test_savings_total_includes_entries_before_the_display_limit(tmp_path):
+    store = ShoppingStore(tmp_path / "ledger.db")
+    with store._session() as conn:
+        for index in range(501):
+            conn.execute(
+                "INSERT INTO shopping_savings_ledger(entry_id,user_id,source_type,source_id,amount,title,occurred_at,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                (str(index), "owner", "purchase", str(index), 0.25, "purchase", "2026-01-01", "2026-01-01"),
+            )
+    ledger = store.list_savings("owner")
+    assert len(ledger["items"]) == 500
+    assert store.user_dashboard("owner")["actual_savings"] == ledger["total"] == 125.25
+    assert store.list_savings("other")["total"] == 0
+
+
+def test_monitor_target_edits_refresh_state_and_allow_zero(tmp_path):
+    store = ShoppingStore(tmp_path / "monitor.db")
+    monitor = store.create_monitor(user_id="owner", product=product(), target_price=1000, current_final_price=1200, monitor_days=30, notify_channel="in_app")
+    key = monitor["monitor_id"]
+    assert store.update_user_monitor("owner", key, target_price=1200)["status"] == "target_reached"
+    assert store.update_user_monitor("owner", key, target_price=0)["status"] == "watching"
+    assert store.update_user_monitor("owner", key, target_price=1300, status="paused")["status"] == "paused"
+    assert store.update_user_monitor("owner", key, status="watching")["status"] == "target_reached"

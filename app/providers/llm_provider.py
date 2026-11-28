@@ -8,12 +8,21 @@ import time
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 from contextlib import contextmanager
 
 from app.harness.events import utc_now_iso
 from app.persistence.sqlite_store import task_store
+
+
+class _ModelRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # The configured endpoint is the destination approved to receive the API key.
+        return None
+
+
+_model_http = build_opener(_ModelRedirectHandler())
 
 
 class LLMProvider:
@@ -300,6 +309,15 @@ class LLMProvider:
                 raw_response = self._invoke_responses_http(config, system_prompt, user_prompt)
                 output_text = self._vision_response_text(raw_response)
                 token_usage = raw_response.get("usage") if isinstance(raw_response.get("usage"), dict) else {}
+            elif config.get("source") == "user_config":
+                raw_response = self._post_model_json(
+                    config, {
+                        "model": config["model"], "temperature": 0.2,
+                        "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                    }, "chat_completions", timeout=60,
+                )
+                output_text = self._vision_response_text(raw_response)
+                token_usage = raw_response.get("usage") if isinstance(raw_response.get("usage"), dict) else {}
             else:
                 from langchain_openai import ChatOpenAI
 
@@ -310,8 +328,9 @@ class LLMProvider:
                         ("user", user_prompt),
                     ]
                 )
-                output_text = str(response.content)
+                output_text = self._message_text(response.content)
                 token_usage = self._extract_token_usage(response)
+            output_text = output_text.strip()
             if not output_text:
                 raise ValueError("LLM provider returned no message content")
             latency_ms = self._elapsed_ms(started)
@@ -338,6 +357,16 @@ class LLMProvider:
             }
         except Exception as exc:
             latency_ms = self._elapsed_ms(started)
+            error = str(exc)
+            if config.get("source") == "user_config":
+                error = {
+                    "auth_failed": "模型服务拒绝认证，请核对个人 Key。",
+                    "model_unsupported": "模型服务不支持当前模型，请核对模型名称。",
+                    "network_error": "模型服务连接失败或超时。",
+                    "invalid_response": "模型服务没有返回可用文本。",
+                    "redirected": "模型地址发生跳转，请向服务商确认可直接调用的 API 地址。",
+                    "rate_limited": "模型服务限流或额度不足。",
+                }.get(self._classify_provider_error(error), "模型服务调用失败，请检查地址、协议和服务状态。")
             self._save_trace(
                 trace_id=trace_id,
                 agent=agent,
@@ -346,7 +375,7 @@ class LLMProvider:
                 input_payload=trace_input,
                 output_text=fallback,
                 fallback_used=True,
-                error_message=str(exc),
+                error_message=error,
                 latency_ms=latency_ms,
                 token_usage={},
             )
@@ -357,7 +386,7 @@ class LLMProvider:
                 "model": config["model"],
                 "trace_id": trace_id,
                 "latency_ms": latency_ms,
-                "error_message": str(exc),
+                "error_message": error,
             }
 
     def _invoke_responses_http(
@@ -366,47 +395,15 @@ class LLMProvider:
         system_prompt: str,
         user_prompt: str,
     ) -> dict[str, Any]:
-        payload = json.dumps(
-            {
+        return self._post_model_json(
+            config, {
                 "model": config["model"],
-                "input": [
-                    {"role": "system", "content": [{"type": "input_text", "text": system_prompt}]},
-                    {"role": "user", "content": [{"type": "input_text", "text": user_prompt}]},
-                ],
-                "temperature": 0.2,
-                "max_output_tokens": 2000,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
-        errors = []
-        for endpoint in self._vision_endpoints(config.get("base_url", ""), "responses"):
-            request = Request(
-                endpoint,
-                data=payload,
-                headers={
-                    "Authorization": f"Bearer {config['api_key']}",
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "User-Agent": "ValuSee/0.1 agents",
-                },
-                method="POST",
-            )
-            try:
-                with urlopen(request, timeout=60) as response:
-                    body = response.read(4 * 1024 * 1024)
-                parsed = json.loads(body.decode("utf-8", errors="replace"))
-                if isinstance(parsed, dict) and (
-                    isinstance(parsed.get("output"), list)
-                    or isinstance(parsed.get("output_text"), str)
-                ):
-                    return parsed
-                errors.append(f"{endpoint}: invalid response")
-            except HTTPError as exc:
-                detail = exc.read(500).decode("utf-8", errors="replace")
-                errors.append(f"{endpoint}: HTTP {exc.code} {detail[:160]}")
-            except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-                errors.append(f"{endpoint}: {type(exc).__name__}")
-        raise RuntimeError("; ".join(errors)[:800] or "Responses provider unavailable")
+                "input": self._responses_input([
+                    {"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt},
+                ]),
+                "temperature": 0.2, "max_output_tokens": 2000,
+            }, "responses", timeout=60,
+        )
 
     def analyze_image_with_status(
         self,
@@ -551,37 +548,38 @@ class LLMProvider:
                 "model": config["model"], "messages": messages,
                 "temperature": 0.1, "max_tokens": 1400,
             }
-        payload = json.dumps(payload_object, ensure_ascii=False).encode("utf-8")
-        errors = []
-        for endpoint in self._vision_endpoints(config.get("base_url", ""), wire_api):
-            request = Request(
-                endpoint,
-                data=payload,
-                headers={
-                    "Authorization": f"Bearer {config['api_key']}",
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "User-Agent": "ValuSee/0.1 product-vision",
-                },
-                method="POST",
-            )
+        return self._post_model_json(config, payload_object, wire_api, timeout=45)
+
+    def _post_model_json(
+        self, config: dict[str, str], payload: dict[str, Any], wire_api: str, *, timeout: int,
+    ) -> dict[str, Any]:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        endpoints = self._vision_endpoints(config.get("base_url", ""), wire_api)
+        for index, endpoint in enumerate(endpoints):
+            request = Request(endpoint, data=body, headers={
+                "Authorization": f"Bearer {config['api_key']}",
+                "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "ValuSee/0.1",
+            })
             try:
-                with urlopen(request, timeout=45) as response:
-                    body = response.read(4 * 1024 * 1024)
-                parsed = json.loads(body.decode("utf-8", errors="replace"))
-                if isinstance(parsed, dict) and (
-                    isinstance(parsed.get("choices"), list)
-                    or isinstance(parsed.get("output"), list)
-                    or isinstance(parsed.get("output_text"), str)
-                ):
-                    return parsed
-                errors.append(f"{endpoint}: invalid response")
+                with _model_http.open(request, timeout=timeout) as response:
+                    result = json.loads(response.read(4 * 1024 * 1024))
             except HTTPError as exc:
-                detail = exc.read(500).decode("utf-8", errors="replace")
-                errors.append(f"{endpoint}: HTTP {exc.code} {detail[:160]}")
-            except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-                errors.append(f"{endpoint}: {type(exc).__name__}")
-        raise RuntimeError("; ".join(errors)[:800] or "vision provider unavailable")
+                with exc:
+                    status = exc.code
+                    category = self._classify_provider_error(exc.read(512).decode("utf-8", errors="replace"))
+                if 300 <= status < 400:
+                    raise RuntimeError("model endpoint redirected") from None
+                if status in {404, 405} and category == "provider_unavailable" and index + 1 < len(endpoints):
+                    continue
+                raise RuntimeError(f"HTTP {status} {category}") from None
+            except (URLError, TimeoutError, OSError) as exc:
+                raise RuntimeError(f"model connection failed: {type(exc).__name__}") from None
+            except ValueError:
+                raise ValueError("invalid response from model endpoint") from None
+            if not isinstance(result, dict):
+                raise ValueError("invalid response from model endpoint")
+            return result
+        raise RuntimeError("model endpoint unavailable")
 
     def _vision_endpoints(self, base_url: str, wire_api: str = "responses") -> list[str]:
         base = base_url.strip().rstrip("/")
@@ -667,9 +665,13 @@ class LLMProvider:
     def _classify_provider_error(error_message: str) -> str:
         """Turn provider errors into actionable, non-secret UI categories."""
         message = error_message.lower()
-        if "http 401" in message or "http 403" in message or "invalid_api_key" in message:
+        if "model endpoint redirected" in message:
+            return "redirected"
+        if "http 429" in message or "error code: 429" in message or "insufficient_quota" in message:
+            return "rate_limited"
+        if any(code in message for code in ("http 401", "http 403", "error code: 401", "error code: 403", "invalid_api_key")):
             return "auth_failed"
-        if "model" in message and (
+        if "model_unsupported" in message or "model_not_found" in message or "model" in message and (
             "not found" in message
             or "unsupported" in message
             or "not supported" in message
@@ -678,7 +680,7 @@ class LLMProvider:
             return "model_unsupported"
         if "invalid response" in message or "no message content" in message:
             return "invalid_response"
-        if "timed out" in message or "timeout" in message or "urlerror" in message:
+        if "connection failed" in message or "timed out" in message or "timeout" in message or "urlerror" in message:
             return "network_error"
         return "provider_unavailable"
 
@@ -693,7 +695,7 @@ class LLMProvider:
                 elif isinstance(item, dict) and isinstance(item.get("text"), str):
                     values.append(item["text"])
             return "\n".join(values)
-        return str(content or "")
+        return ""
 
     def plan_steps(self, goal: str, context: dict[str, Any], fallback_steps: list[str]) -> list[str]:
         fallback = "\n".join(f"- {item}" for item in fallback_steps)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 import ipaddress
+import math
 import re
 import socket
 import threading
@@ -530,20 +531,21 @@ class ShoppingStore(PriceEventStore):
             conn.execute("INSERT INTO shopping_notification_delivery(delivery_id,notification_id,user_id,attempt,status,result,created_at) VALUES(?,?,?,?,?,?,?)", tuple(record.values()))
         return record
 
-    def list_notifications(self, user_id: str, unread_only: bool = False) -> list[dict[str, Any]]:
+    def list_notifications(self, user_id: str, unread_only: bool = False, offset: int = 0) -> list[dict[str, Any]]:
         if not self.get_notification_preference(user_id)["in_app_enabled"]:
             return []
         query = "SELECT * FROM shopping_notification WHERE user_id=?"
         params: list[Any] = [user_id]
         if unread_only:
             query += " AND status='unread'"
-        query += " ORDER BY created_at DESC LIMIT 100"
+        query += " ORDER BY created_at DESC,notification_id DESC LIMIT 100 OFFSET ?"
+        params.append(max(0, offset))
         with self._session() as conn:
             items = [dict(row) for row in conn.execute(query, tuple(params)).fetchall()]
             for item in items:
                 delivery = conn.execute("SELECT status,result,attempt,created_at FROM shopping_notification_delivery WHERE notification_id=? AND user_id=? ORDER BY attempt DESC LIMIT 1", (item["notification_id"], user_id)).fetchone()
                 item["delivery"] = dict(delivery) if delivery else None
-                item["target_url"] = _notification_target(str(item["kind"]))
+                item["category"], item["target_url"] = _notification_destination(str(item["kind"]), str(item["idempotency_key"]))
             return items
 
     def mark_notification_read(self, user_id: str, notification_id: str | None = None) -> int:
@@ -705,7 +707,8 @@ class ShoppingStore(PriceEventStore):
     def list_savings(self, user_id: str) -> dict[str, Any]:
         with self._session() as conn:
             rows = [dict(row) for row in conn.execute("SELECT * FROM shopping_savings_ledger WHERE user_id=? ORDER BY occurred_at DESC LIMIT 500", (user_id,)).fetchall()]
-        return {"items": rows, "total": round(sum(float(item["amount"]) for item in rows), 2)}
+            total = conn.execute("SELECT COALESCE(SUM(amount), 0) AS total FROM shopping_savings_ledger WHERE user_id=?", (user_id,)).fetchone()["total"]
+        return {"items": rows, "total": round(float(total), 2)}
 
     def price_calendar(self, user_id: str, days: int = 90) -> list[dict[str, Any]]:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 365)))).isoformat()
@@ -1272,10 +1275,15 @@ class ShoppingStore(PriceEventStore):
         return {"user_id": user_id, "profile": json.loads(row["profile_json"]), "created_at": row["created_at"], "updated_at": row["updated_at"]} if row else {"user_id": user_id, "profile": {}}
 
     def get_llm_config(self, user_id: str, *, include_secret: bool = False) -> dict[str, Any]:
+        config, _ = self.llm_config_snapshot(user_id, include_secret=include_secret)
+        return config
+
+    def llm_config_snapshot(self, user_id: str, *, include_secret: bool) -> tuple[dict[str, Any], str | None]:
+        """Keep the encrypted row identity server-side for conditional test-result updates."""
         with self._session() as conn:
             row = conn.execute("SELECT * FROM shopping_llm_user_config WHERE user_id=?", (user_id,)).fetchone()
         if not row:
-            return {"configured": False, "enabled": False, "model": "", "vision_model": "", "wire_api": "responses", "base_url": ""}
+            return {"configured": False, "enabled": False, "model": "", "vision_model": "", "wire_api": "responses", "base_url": ""}, None
         try:
             api_key = decrypt_user_secret(str(row["api_key_encrypted"]))
         except Exception:
@@ -1290,7 +1298,7 @@ class ShoppingStore(PriceEventStore):
         }
         if include_secret:
             result["api_key"] = api_key
-        return result
+        return result, row["api_key_encrypted"]
 
     def save_llm_config(self, user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         current = self.get_llm_config(user_id, include_secret=True)
@@ -1322,10 +1330,17 @@ class ShoppingStore(PriceEventStore):
             cursor = conn.execute("DELETE FROM shopping_llm_user_config WHERE user_id=?", (user_id,))
         return bool(cursor.rowcount)
 
-    def save_llm_test_result(self, user_id: str, status: str, error: str | None = None) -> dict[str, Any]:
+    def save_llm_test_result(self, user_id: str, status: str, error: str | None = None, *, revision: str | None = None) -> dict[str, Any]:
         now = utc_now_iso()
+        query = "UPDATE shopping_llm_user_config SET last_test_status=?,last_test_at=?,last_test_error=?,updated_at=? WHERE user_id=?"
+        values = [status, now, (error or "")[:500] or None, now, user_id]
+        if revision is not None:
+            query += " AND api_key_encrypted=?"
+            values.append(revision)
         with self._session() as conn:
-            conn.execute("UPDATE shopping_llm_user_config SET last_test_status=?,last_test_at=?,last_test_error=?,updated_at=? WHERE user_id=?", (status, now, (error or "")[:500] or None, now, user_id))
+            changed = conn.execute(query, tuple(values)).rowcount
+            if revision is not None and not changed:
+                raise ValueError("模型配置已变更，请重新测试当前配置。")
         return self.get_llm_config(user_id)
 
     def save_item(self, user_id: str, item_type: str, reference_key: str, label: str, product: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1433,7 +1448,7 @@ class ShoppingStore(PriceEventStore):
                 (record["report_id"], user_id, product_ref, json.dumps(product, ensure_ascii=False), json.dumps(report, ensure_ascii=False), json.dumps(sources, ensure_ascii=False), record["created_at"]))
         return record
 
-    def list_saved_items(self, user_id: str, item_type: str | None = None, limit: int = 200, query_text: str | None = None, group_id: str | None = None) -> list[dict[str, Any]]:
+    def list_saved_items(self, user_id: str, item_type: str | None = None, limit: int = 200, query_text: str | None = None, group_id: str | None = None, offset: int = 0) -> list[dict[str, Any]]:
         sql, params = "SELECT * FROM shopping_saved_item WHERE user_id=?", [user_id]
         if item_type:
             sql += " AND item_type=?"; params.append(item_type)
@@ -1441,11 +1456,18 @@ class ShoppingStore(PriceEventStore):
             sql += " AND (label LIKE ? OR product_json LIKE ?)"; term = f"%{query_text[:80]}%"; params.extend([term, term])
         if group_id:
             sql += " AND saved_id IN (SELECT saved_id FROM shopping_saved_group_item WHERE user_id=? AND group_id=?)"; params.extend([user_id, group_id])
-        sql += " ORDER BY updated_at DESC LIMIT ?"; params.append(max(1, min(limit, 500)))
+        sql += " ORDER BY updated_at DESC,saved_id DESC LIMIT ? OFFSET ?"; params.extend([max(1, min(limit, 500)), max(0, offset)])
         with self._session() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
             groups = {row["saved_id"]: {"group_id": row["group_id"], "group_name": row["name"]} for row in conn.execute("SELECT i.saved_id,i.group_id,g.name FROM shopping_saved_group_item i JOIN shopping_saved_group g ON g.group_id=i.group_id WHERE i.user_id=?", (user_id,)).fetchall()}
-        return [{**_decode_json_columns(row, {"product_json": "product"}), **groups.get(row["saved_id"], {"group_id": None, "group_name": None})} for row in rows]
+        items = []
+        for row in rows:
+            item = _decode_json_columns(row, {"product_json": "product"})
+            item.update(groups.get(row["saved_id"], {"group_id": None, "group_name": None}))
+            if item["item_type"] != "brand" and any(item["product"].get(key) for key in ("url", "title", "model", "sku", "brand")):
+                item["product_ref"] = self.product_ref(item["product"])
+            items.append(item)
+        return items
 
     def delete_saved_item(self, user_id: str, saved_id: str) -> bool:
         with self._session() as conn:
@@ -1496,7 +1518,7 @@ class ShoppingStore(PriceEventStore):
                 suffix = " AND status='unread'" if key == "unread" else ""
                 counts[key] = int(conn.execute(f"SELECT COUNT(*) AS total FROM {table} WHERE user_id=?{suffix}", (user_id,)).fetchone()["total"])
             saved_rows = conn.execute("SELECT item_type,COUNT(*) AS total FROM shopping_saved_item WHERE user_id=? GROUP BY item_type", (user_id,)).fetchall()
-            savings = conn.execute("SELECT COALESCE(SUM(value),0) AS total FROM shopping_business_event WHERE user_id=? AND event_type='purchase_confirmed'", (user_id,)).fetchone()
+            savings = conn.execute("SELECT COALESCE(SUM(amount),0) AS total FROM shopping_savings_ledger WHERE user_id=?", (user_id,)).fetchone()
         counts.update({str(row["item_type"]): int(row["total"]) for row in saved_rows})
         return {**counts, "actual_savings": round(float(savings["total"] or 0), 2)}
 
@@ -1766,9 +1788,11 @@ class ShoppingStore(PriceEventStore):
         if status and status not in {"watching", "paused"}:
             raise ValueError("status must be watching or paused")
         target = round(float(target_price), 2) if target_price is not None else monitor["target_price"]
-        if target <= 0:
-            raise ValueError("target_price must be greater than zero")
+        if not math.isfinite(target) or target < 0:
+            raise ValueError("target_price must be finite and non-negative")
         next_status = status or monitor["status"]
+        if next_status in {"watching", "target_reached"}:
+            next_status = "target_reached" if monitor["current_final_price"] <= target else "watching"
         with self._session() as conn:
             conn.execute("UPDATE shopping_price_monitor SET target_price=?,status=?,updated_at=?,last_message=? WHERE monitor_id=? AND user_id=?",
                 (target, next_status, utc_now_iso(), _monitor_message(monitor["current_final_price"], target), monitor_id, user_id))
@@ -1945,12 +1969,20 @@ def _monitor_message(final_price: float, target_price: float) -> str:
     return f"继续观察：当前到手价 {final_price:.0f} 元，距离目标价还差 {final_price - target_price:.0f} 元。"
 
 
-def _notification_target(kind: str) -> str:
-    if kind in {"price_reached", "price_drop", "monitor", "price_confirmation_required", "recapture_required"}:
-        return "/?view=monitors"
-    if kind in {"price_protection", "return_deadline", "warranty_deadline", "after_sales"}:
-        return "/?view=purchases"
-    return "/?view=messages"
+def _notification_destination(kind: str, key: str) -> tuple[str, str]:
+    if kind == "support":
+        match = re.fullmatch(r"support:(ticket_[a-f0-9]+):.+", key)
+        target = "/?view=purchases&section=support"
+        return "after_sales", target + ("&ticket=" + match[1] if match else "")
+    if kind == "price_confirmation_required":
+        return "price", "/?view=analyze&tab=capture"
+    if kind == "recapture_required":
+        return "price", "/?view=analyze&tab=products"
+    if kind in {"price", "price_reached", "price_drop", "monitor"}:
+        return "price", "/?view=monitors"
+    if kind in {"price_protection", "return_deadline", "warranty_deadline", "after_sales", "consumable"}:
+        return "after_sales", "/?view=purchases"
+    return "system", "/?view=messages"
 
 
 def _source_confidence(source: str) -> float:

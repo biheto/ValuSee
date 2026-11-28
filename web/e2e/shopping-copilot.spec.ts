@@ -1,15 +1,15 @@
+import { readCaptcha } from './captcha';
 import { expect, test, type Page } from '@playwright/test';
 
 async function register(page: Page) {
   const email = `copilot-${Date.now()}-${Math.random().toString(16).slice(2)}@example.com`;
   const captchaResponsePromise = page.waitForResponse((response) => response.url().includes('/api/v1/auth/captcha'));
   await page.goto('/register');
-  const captchaResponse = await captchaResponsePromise;
+  const captcha = await readCaptcha(page, captchaResponsePromise);
   await page.getByLabel('昵称').fill('Copilot Tester');
   await page.getByLabel('邮箱', { exact: true }).fill(email);
   await page.getByRole('button', { name: '获取验证码' }).click();
   await expect(page.getByLabel('邮箱验证码')).toHaveValue(/^\d{6}$/);
-  const captcha = await captchaResponse.json();
   await page.getByLabel('图形验证码输入').fill(captcha.code);
   await page.getByLabel('密码', { exact: true }).fill('E2e-password-2026');
   await page.getByLabel('确认密码').fill('E2e-password-2026');
@@ -80,7 +80,7 @@ test.describe('shopping copilot page', () => {
     });
 
     await page.goto('/?view=copilot');
-    await expect(page.getByRole('heading', { name: '新的购物对话' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'AI 导购', exact: true })).toBeVisible();
     await expect(page.locator('.copilot-message.assistant').filter({ hasText: '欢迎来到 ValuSee AI 导购' })).toBeVisible();
 
     const composer = page.getByPlaceholder('例如：给我找一台适合代码办公的 27 英寸显示器，预算 2500 元');
@@ -88,6 +88,10 @@ test.describe('shopping copilot page', () => {
     await page.getByRole('button', { name: '发送' }).click();
 
     await expect(page.locator('.copilot-message.assistant').filter({ hasText: '我先帮你搜了一轮' })).toBeVisible();
+    const threadCount = await page.locator('.copilot-thread-list > button').count();
+    await page.reload();
+    await expect(page.locator('.copilot-message.assistant').filter({ hasText: '我先帮你搜了一轮' })).toBeVisible();
+    await expect(page.locator('.copilot-thread-list > button')).toHaveCount(threadCount);
     await expect(page.locator('.copilot-source-strip').first()).toContainText('京东 · 2 条');
     await expect(page.locator('.copilot-citations').first()).toContainText('显示器官方规格');
     await expect(page.locator('.copilot-citations a').first()).toHaveAttribute('href', 'https://example.com/monitor');
@@ -218,6 +222,29 @@ test.describe('shopping copilot page', () => {
     await expect(page.locator('.copilot-message.assistant').filter({ hasText: '回答：停止后的新指令' })).toBeVisible();
   });
 
+  test('a delayed sign-in error preserves the next question already being typed', async ({page}) => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/v1/shopping/copilot/chat', async route => {
+      await pending;
+      await route.fulfill({status:401, json:{detail:'登录已过期'}});
+    });
+    await page.goto('/?view=copilot');
+    const composer = page.getByLabel('购物问题');
+    await composer.fill('第一个问题');
+    await page.getByRole('button',{name:'发送',exact:true}).click();
+    await expect(page.getByRole('button',{name:'停止',exact:true})).toBeVisible();
+    await composer.fill('正在编辑第二个问题');
+    release();
+    await expect(page.getByRole('alert')).toContainText('登录已过期');
+    await expect(composer).toHaveValue('正在编辑第二个问题');
+    await expect(page.locator('.copilot-message.user')).toContainText('第一个问题');
+    await page.reload();
+    await expect(composer).toHaveValue('正在编辑第二个问题');
+    await page.getByRole('button',{name:'重新编辑问题'}).click();
+    await expect(composer).toHaveValue('第一个问题');
+  });
+
   test('keeps capability details inside the modal and can collapse the conversation rail', async ({ page }) => {
     await page.goto('/?view=copilot');
 
@@ -271,4 +298,20 @@ test.describe('shopping copilot page', () => {
     await expect(page.locator('.copilot-modal-search')).toBeVisible();
     await expect(page.locator('.copilot-modal-capability').first().locator('strong')).toHaveText(firstCapabilityName || '');
   });
+});
+
+test('刷新中断的导购会话可以重新编辑原问题', async ({page}) => {
+  await page.goto('/');
+  await page.evaluate(() => {
+    const id = 'interrupted';
+    localStorage.setItem('valuesee-copilot-threads:guest', JSON.stringify([{id, title:'通勤耳机', preview:'', updatedAt:new Date().toISOString()}]));
+    localStorage.setItem('valuesee-copilot-thread:guest:' + id, JSON.stringify([
+      {id:'q1',role:'user',content:'选通勤耳机',query:'选通勤耳机'},
+      {id:'a1',role:'assistant',content:'正在整理',loading:true},
+    ]));
+  });
+  await page.goto('/?view=copilot');
+  await expect(page.locator('.copilot-message.assistant').getByText('上次回复已中断，可以重新发送问题。')).toBeVisible();
+  await page.getByRole('button', {name:'重新编辑问题'}).click();
+  await expect(page.getByLabel('购物问题')).toHaveValue('选通勤耳机');
 });

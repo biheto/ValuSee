@@ -18,7 +18,12 @@ async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
 function redirectTarget() {
   const params = new URLSearchParams(window.location.search);
   const redirect = params.get('redirect');
-  if (redirect?.startsWith('/') && !redirect.startsWith('//')) return redirect;
+  if (redirect?.startsWith('/')) {
+    try {
+      const target = new URL(redirect, window.location.origin);
+      if (target.origin === window.location.origin) return target.pathname + target.search + target.hash;
+    } catch { /* A malformed return address falls back to discovery. */ }
+  }
   return '/';
 }
 
@@ -51,8 +56,17 @@ export function AuthPage() {
     return () => window.clearInterval(timer);
   }, [codeCooldown]);
 
+  function changeEmail(value: string) {
+    setEmail(value);
+    setResetToken('');
+    setVerificationCode('');
+    setCodeCooldown(0);
+    setNotice('');
+  }
+
   function switchMode(next: AuthMode) {
     captchaRequestKey.current = '';
+    setCaptchaVersion(value => value + 1);
     setMode(next);
     setNotice('');
     setNoticeError(false);
@@ -80,10 +94,11 @@ export function AuthPage() {
     setCaptchaImage('');
     void authRequest<{ captcha_id: string; image: string }>('/api/v1/auth/captcha').then((result) => {
       if (captchaRequestKey.current !== requestKey) return;
+      setNotice(current => current.startsWith('图形验证码加载失败') ? '' : current);
       setCaptchaId(result.captcha_id);
       setCaptchaImage(result.image);
-    }).catch(() => {
-      if (captchaRequestKey.current === requestKey) setNotice('图形验证码加载失败，请点击刷新重试。');
+    }).catch(error => {
+      if (captchaRequestKey.current === requestKey) { setNoticeError(true); setNotice('图形验证码加载失败：' + (error instanceof Error ? error.message : '请点击刷新重试。')); }
     });
   }, [mode, captchaVersion]);
 
@@ -104,7 +119,7 @@ export function AuthPage() {
       });
       setCodeCooldown(result.retry_after || 60);
       if (result.verification_code) setVerificationCode(result.verification_code);
-      setNotice('验证码已发送，10 分钟内有效。');
+      setNotice(result.verification_code ? '本地预览验证码已填入，10 分钟内有效。' : '验证码已发送，10 分钟内有效。');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '验证码发送失败');
       setNoticeError(true);
@@ -118,17 +133,19 @@ export function AuthPage() {
     setBusy(true);
     setNotice('');
     setNoticeError(false);
+    if (mode === 'forgot') setResetToken('');
     try {
       if ((mode === 'login' || mode === 'register') && (!captchaId || !/^[A-Za-z0-9]{4,6}$/.test(captchaCode))) throw new Error('请输入图形验证码。');
       if ((mode === 'register' || mode === 'reset') && password !== confirmPassword) throw new Error('两次输入的密码不一致。');
       if (mode === 'register' && !/^\d{6}$/.test(verificationCode)) throw new Error('请输入邮箱中的 6 位验证码。');
       if (mode === 'forgot') {
-        await authRequest('/api/v1/auth/password/reset/request', {
+        const result = await authRequest<{ reset_token?: string }>('/api/v1/auth/password/reset/request', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email }),
         });
-        setNotice('如果该邮箱已注册，重置邮件将发送到邮箱。');
+        setResetToken(result.reset_token || '');
+        setNotice(result.reset_token ? '本地预览的重置链接已生成。' : '如果该邮箱已注册，重置邮件将发送到邮箱。');
         return;
       }
       if (mode === 'reset') {
@@ -172,27 +189,20 @@ export function AuthPage() {
   }
 
   return (
-    <main className="auth-page">
-      <a className="auth-back" href="/">
+    <main className="auth-page market-auth">
+      <div className="auth-mast"><a className="auth-home" href="/"><img src="/brand/logo-icon.png" alt=""/>ValuSee</a><a className="auth-back" href={redirectTarget()}>
         <ArrowLeft size={16} />
-        返回 ValuSee
-      </a>
+        返回购物
+      </a></div>
+      <div className="auth-layout"><aside className="auth-photo"><img src="/brand/market/desk.webp" alt="桌面购物场景"/><div><strong>买之前，先看清价值。</strong><span>ValuSee 购物助手</span></div></aside>
       <section className="auth-card" aria-labelledby="auth-title">
-        <div className="auth-brand">
-          <img src="/brand/logo-icon.png" alt="" />
-          <div>
-            <strong>ValuSee</strong>
-            <span>AI 购物决策与省钱助手</span>
-          </div>
-        </div>
         <header className="auth-card-head">
-          <span><ShieldCheck size={15} />账户中心</span>
           <h1 id="auth-title">{title}</h1>
           <p>{subtitle}</p>
         </header>
         <form className="auth-form" onSubmit={submit}>
           {mode === 'register' && <AuthField icon={<UserRound size={16} />} label="昵称" value={displayName} onChange={setDisplayName} autoComplete="name" />}
-          {mode !== 'reset' && <AuthField icon={<Mail size={16} />} label="邮箱" type="email" required value={email} onChange={setEmail} autoComplete="email" />}
+          {mode !== 'reset' && <AuthField icon={<Mail size={16} />} label="邮箱" type="email" required value={email} disabled={busy} onChange={changeEmail} autoComplete="email" />}
           {mode === 'register' && (
             <label className="auth-code-field">
               <span>邮箱验证码</span>
@@ -204,19 +214,20 @@ export function AuthPage() {
           )}
           {mode !== 'forgot' && <AuthField icon={<LockKeyhole size={16} />} label={mode === 'reset' ? '新密码' : '密码'} type="password" required minLength={8} value={password} onChange={setPassword} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} />}
           {(mode === 'register' || mode === 'reset') && <AuthField icon={<LockKeyhole size={16} />} label="确认密码" type="password" required minLength={8} value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" />}
-          {mode === 'login' && <AuthField icon={<ShieldCheck size={16} />} label="动态验证码或恢复码" value={mfaCode} onChange={setMfaCode} autoComplete="one-time-code" optional />}
+          {mode === 'login' && <details className="auth-mfa"><summary>使用双重验证</summary><AuthField icon={<ShieldCheck size={16} />} label="动态验证码或恢复码" value={mfaCode} onChange={setMfaCode} autoComplete="one-time-code" optional /></details>}
           {(mode === 'login' || mode === 'register') && <CharacterCaptcha image={captchaImage} value={captchaCode} onChange={setCaptchaCode} onReset={() => setCaptchaVersion((value) => value + 1)} />}
-          {notice && <div className={`auth-notice${noticeError ? ' error' : ''}`}>{notice}</div>}
+          {notice && <div role={noticeError ? 'alert' : 'status'} className={`auth-notice${noticeError ? ' error' : ''}`}>{notice}</div>}
           <button className="auth-submit" disabled={busy || ((mode === 'login' || mode === 'register') && (!captchaId || !/^[A-Za-z0-9]{4,6}$/.test(captchaCode)))}>
             {busy ? <Loader2 className="spin" size={17} /> : mode === 'login' ? <ShieldCheck size={17} /> : <CheckCircle2 size={17} />}
             {busy ? '处理中' : mode === 'login' ? '登录' : mode === 'register' ? '注册并登录' : mode === 'forgot' ? '发送重置邮件' : '更新密码'}
           </button>
         </form>
         <div className="auth-switch">
-          {mode === 'login' && <><button onClick={() => switchMode('register')}>创建账户</button><button onClick={() => switchMode('forgot')}>忘记密码</button></>}
-          {mode !== 'login' && <button onClick={() => switchMode('login')}>返回登录</button>}
+          {mode === 'forgot' && resetToken && <a href={'/login?' + new URLSearchParams({ reset_token: resetToken, redirect: redirectTarget() })}>打开本地重置链接</a>}
+          {mode === 'login' && <><button disabled={busy} onClick={() => switchMode('register')}>创建账户</button><button disabled={busy} onClick={() => switchMode('forgot')}>忘记密码</button></>}
+          {mode !== 'login' && <button disabled={busy} onClick={() => switchMode('login')}>返回登录</button>}
         </div>
-      </section>
+      </section></div>
     </main>
   );
 }

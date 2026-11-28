@@ -34,3 +34,30 @@ def test_notification_delivery_retry_and_delete_are_audited_and_scoped():
         assert store.delete_notifications("other", [notification["notification_id"]]) == 0
         assert store.delete_notifications("owner", [notification["notification_id"]]) == 1
         assert store.list_notifications("owner") == []
+
+def test_message_categories_and_destinations_use_the_actual_event_kind(tmp_path):
+    store = ShoppingStore(tmp_path / "notifications.db")
+    for kind, key in [
+        ("support", "support:ticket_abc:msg_1"),
+        ("recapture_required", "recapture:mon_1:now"),
+        ("price_confirmation_required", "public-price:mon_1:now:5"),
+    ]:
+        store.create_notification(user_id="owner", kind=kind, title=kind, message="test", idempotency_key=key)
+    rows = {row["kind"]: row for row in store.list_notifications("owner")}
+    assert len(store.list_notifications("owner", offset=2)) == 1
+    assert rows["support"]["category"] == "after_sales"
+    assert rows["support"]["target_url"] == "/?view=purchases&section=support&ticket=ticket_abc"
+    assert rows["price_confirmation_required"]["target_url"] == "/?view=analyze&tab=capture"
+    assert rows["recapture_required"]["category"] == "price"
+    assert rows["recapture_required"]["target_url"] == "/?view=analyze&tab=products"
+
+
+def test_saved_pages_have_stable_order_and_product_references(tmp_path):
+    store = ShoppingStore(tmp_path / "saved.db")
+    for index in range(3):
+        store.save_item("owner", "favorite", str(index), str(index), {"title": str(index)})
+    one = store.list_saved_items("owner", limit=2)
+    two = store.list_saved_items("owner", limit=2, offset=2)
+    assert len({item["saved_id"] for item in one + two}) == 3
+    assert all(store.product_detail("owner", item["product_ref"]) for item in one + two)
+    assert not store.list_saved_items("other", limit=2, offset=2)

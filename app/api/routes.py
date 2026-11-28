@@ -34,11 +34,12 @@ from app.graphs.studio_graphs import (
     learning_coach_graph,
     rag_process_graph,
 )
+from app.shopping import execution as shopping_execution
 from app.shopping.graph import shopping_decision_graph_runner
 from app.shopping.store import final_price_from_breakdown, shopping_store
 from app.shopping.vision import inspect_product_image
 from app.shopping.reviews import analyze_reviews
-from app.shopping.notifications import send_transactional_email
+from app.shopping.notifications import local_email_preview, send_transactional_email
 from app.shopping.providers import ProviderError, commerce_provider_statuses, configured_providers
 from app.shopping.copilot import run_copilot_chat, search_commerce_evidence
 from app.shopping.public_pages import fetch_public_product
@@ -283,11 +284,11 @@ def request_registration_code(request_body: RegistrationCodeRequest) -> dict[str
         "ValuSee 注册验证码",
         f"你的注册验证码是：{code}\n\n验证码 10 分钟内有效，请勿转发给任何人。",
     )
-    if not delivered and settings.app_env.lower() in {"prod", "production"}:
-        auth_store.delete_email_code(request_body.email, "register")
+    if not delivered and not local_email_preview():
+        auth_store.delete_email_code(request_body.email, "register", code)
         raise HTTPException(status_code=503, detail="验证码邮件发送失败，请稍后再试")
     response: dict[str, object] = {"accepted": True, "expires_in": 600, "retry_after": 60}
-    if settings.app_env.lower() not in {"prod", "production"}:
+    if local_email_preview():
         response["verification_code"] = code
     return response
 
@@ -344,8 +345,10 @@ def request_email_verification(authorization: str | None = Header(default=None))
         raise HTTPException(status_code=404, detail="账户不存在")
     token = auth_store.create_action_token(user_id, "verify_email", ttl_minutes=1440)
     base_url = os.getenv("VALUSee_PUBLIC_BASE_URL", "http://127.0.0.1:8200").rstrip("/")
-    send_transactional_email(user["email"], "验证你的 ValuSee 邮箱", f"请在 24 小时内打开：{base_url}/?verify_token={token}")
-    return {"accepted": True, **({"verification_token": token} if settings.app_env.lower() not in {"prod", "production"} else {})}
+    if not send_transactional_email(user["email"], "验证你的 ValuSee 邮箱", f"请在 24 小时内打开：{base_url}/?verify_token={token}"):
+        auth_store.discard_action_token(token, "verify_email")
+        raise HTTPException(status_code=503, detail="验证邮件发送失败，请稍后再试")
+    return {"accepted": True, **({"verification_token": token} if local_email_preview() else {})}
 
 
 @router.post("/auth/email/verify/confirm", tags=["Account"])
@@ -369,8 +372,9 @@ def request_password_reset(request: PasswordResetRequest) -> dict[str, object]:
             f"请在 30 分钟内打开以下链接重置密码：\n\n{base_url}/?reset_token={token}",
         )
         if not delivered:
+            auth_store.discard_action_token(token, "reset_password")
             raise HTTPException(status_code=503, detail="重置邮件发送失败，请稍后再试")
-        if settings.app_env.lower() not in {"prod", "production"}:
+        if local_email_preview():
             response["reset_token"] = token
     return response
 
@@ -850,8 +854,8 @@ def get_price_history(product_url: str, user_id: str | None = None, limit: int =
 
 
 @router.get("/shopping/notifications", tags=["Shopping Monitor"])
-def list_shopping_notifications(unread_only: bool = False, authorization: str | None = Header(default=None)) -> list[dict[str, object]]:
-    return shopping_store.list_notifications(_request_user(authorization), unread_only=unread_only)
+def list_shopping_notifications(unread_only: bool = False, authorization: str | None = Header(default=None), offset: int = 0) -> list[dict[str, object]]:
+    return shopping_store.list_notifications(_request_user(authorization), unread_only=unread_only, offset=offset)
 
 
 @router.patch("/shopping/notifications/{notification_id}/read", tags=["Shopping Monitor"])
@@ -1461,19 +1465,33 @@ async def run_business_scenario_stream(request: BusinessScenarioRequest) -> Stre
 
 @router.post("/shopping/decide", response_model=TaskRunResponse, tags=["Shopping Decision"])
 def run_shopping_decision(request: ShoppingDecisionRequest, authorization: str | None = Header(default=None)) -> TaskRunResponse:
-    goal = request.goal or "为商品候选生成购买决策"
     user_id = _request_user(authorization)
+    config = _decision_config(user_id)
+    goal = request.goal or "为商品候选生成购买决策"
+    context = harness_runtime.create_context(goal=goal, variables={"shopping": True})
+    return _execute_decision(request, user_id, config, context)
+
+
+def _decision_config(user_id):
     user_llm_config = shopping_store.get_llm_config(user_id, include_secret=True)
     if not user_llm_config.get("configured") or not user_llm_config.get("enabled") or not user_llm_config.get("api_key"):
         raise HTTPException(status_code=428, detail="智能对比需要先配置并启用你自己的 LLM API Key")
     if user_llm_config.get("last_test_status") != "ok":
         raise HTTPException(status_code=428, detail="请先在“我的 LLM 配置”中测试连接，成功后再使用智能对比")
-    context = harness_runtime.create_context(goal=goal, variables={"shopping": True})
+    return user_llm_config
+
+
+def _execute_decision(request, user_id, user_llm_config, context, *, live=False):
+    goal = context.goal
     started = time.perf_counter()
     shopping_store.record_business_event(user_id, "analysis_started", context.task_id, idempotency_key=f"analysis-start:{context.task_id}")
     try:
         with llm_provider.user_config_scope(user_llm_config):
-            result = harness_runtime.run_graph(context, shopping_decision_graph_runner, {"goal": goal, **request.model_dump()})
+            runner = shopping_decision_graph_runner
+            if live:
+                def runner(state):
+                    return shopping_decision_graph_runner(state, task_store.append_event)
+            result = harness_runtime.run_graph(context, runner, {**request.model_dump(), "goal": goal}, events_persisted=live)
     except Exception as exc:
         shopping_store.record_business_event(user_id, "analysis_failed", context.task_id, metadata={"error": str(exc)}, idempotency_key=f"analysis-fail:{context.task_id}")
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1490,24 +1508,39 @@ def run_shopping_decision(request: ShoppingDecisionRequest, authorization: str |
     return response
 
 
-@router.post("/shopping/decide/stream", tags=["Shopping Decision"])
-async def run_shopping_decision_stream(
-    request: ShoppingDecisionRequest,
-    authorization: str | None = Header(default=None),
-) -> StreamingResponse:
-    async def event_stream() -> AsyncIterator[str]:
-        try:
-            response = run_shopping_decision(request, authorization)
-            for event in response.events:
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-            payload = {"type": "task_result", "task_id": response.task_id, "status": response.status, **response.result}
-            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-        except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'content': str(exc)}, ensure_ascii=False)}\n\n"
-        finally:
-            yield "data: {\"type\": \"complete\", \"completed\": true}\n\n"
+@router.post("/shopping/analyses", status_code=202, tags=["Shopping Decision"])
+def start_shopping_analysis(request: ShoppingDecisionRequest, authorization: str | None = Header(default=None)):
+    user_id = _request_user(authorization)
+    config = _decision_config(user_id)
+    if os.getenv("VERCEL"):
+        # A serverless instance may be suspended as soon as it sends the response.
+        context = harness_runtime.create_context(goal=request.goal or "为商品候选生成购买决策", variables={"shopping": True})
+        response = _execute_decision(request, user_id, config, context)
+        return {"task_id": context.task_id, "response": response}
+    return shopping_execution.start(
+        user_id,
+        lambda: harness_runtime.create_context(goal=request.goal or "为商品候选生成购买决策", variables={"shopping": True}),
+        lambda context: _execute_decision(request, user_id, config, context, live=True),
+        request.model_dump(),
+    )
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+@router.get("/shopping/analyses/{task_id}", tags=["Shopping Decision"])
+def shopping_analysis_status(task_id: str, authorization: str | None = Header(default=None)):
+    return shopping_execution.snapshot(_request_user(authorization), task_id)
+
+
+@router.post("/shopping/decide/stream", tags=["Shopping Decision"])
+def run_shopping_decision_stream(request: ShoppingDecisionRequest, authorization: str | None = Header(default=None)):
+    job = start_shopping_analysis(request, authorization)
+    if "response" in job:
+        response = job["response"]
+        frames = [*response.events, {"type": "task_result", "task_id": response.task_id,
+                  "status": response.status, **response.result}, {"type": "complete", "completed": True}]
+        return StreamingResponse((f"data: {json.dumps(frame, ensure_ascii=False)}\n\n" for frame in frames),
+                                 media_type="text/event-stream")
+    return StreamingResponse(shopping_execution.stream(_request_user(authorization), job["task_id"]),
+                             media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @router.post("/shopping/monitors", response_model=PriceMonitorResponse, tags=["Shopping Monitor"])
@@ -1633,12 +1666,15 @@ def delete_shopping_llm_config(authorization: str | None = Header(default=None))
 @router.post("/shopping/llm-config/test", tags=["Shopping Account"])
 def test_shopping_llm_config(authorization: str | None = Header(default=None)) -> dict[str, object]:
     user_id = _request_user(authorization)
-    config = shopping_store.get_llm_config(user_id, include_secret=True)
+    config, revision = shopping_store.llm_config_snapshot(user_id, include_secret=True)
     if not config.get("enabled"):
         raise HTTPException(status_code=422, detail="请先保存并启用用户 LLM 配置")
     result = llm_provider.generate_with_status("You are a connection test. Return only OK.", "Reply OK.", "连接失败", agent="shopping_connection_test", user_config=config)
     status = "ok" if result.get("answer_source") == "llm" else "failed"
-    saved = shopping_store.save_llm_test_result(user_id, status, result.get("error_message"))
+    try:
+        saved = shopping_store.save_llm_test_result(user_id, status, result.get("error_message"), revision=revision)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": status, "model": result.get("model"), "error": result.get("error_message"), "config": saved}
 
 
@@ -1665,8 +1701,8 @@ def get_shopping_product(product_ref: str, authorization: str | None = Header(de
 
 
 @router.get("/shopping/saved", tags=["Shopping Account"])
-def list_shopping_saved(item_type: str | None = None, query: str | None = None, group_id: str | None = None, authorization: str | None = Header(default=None)) -> list[dict[str, object]]:
-    return shopping_store.list_saved_items(_request_user(authorization), item_type, query_text=query, group_id=group_id)
+def list_shopping_saved(item_type: str | None = None, query: str | None = None, group_id: str | None = None, authorization: str | None = Header(default=None), offset: int = 0) -> list[dict[str, object]]:
+    return shopping_store.list_saved_items(_request_user(authorization), item_type, query_text=query, group_id=group_id, offset=offset)
 
 
 @router.post("/shopping/saved", tags=["Shopping Account"])

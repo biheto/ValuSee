@@ -281,11 +281,12 @@ class AuthStore:
             conn.execute("DELETE FROM valuesee_captcha_challenge WHERE captcha_id=?", (supplied_id,))
         return True
 
-    def delete_email_code(self, email: str, purpose: str) -> None:
+    def delete_email_code(self, email: str, purpose: str, code: str) -> None:
+        normalized = email.strip().lower()
         with self._session() as conn:
             conn.execute(
-                "DELETE FROM valuesee_email_code WHERE email=? AND purpose=?",
-                (email.strip().lower(), purpose),
+                "DELETE FROM valuesee_email_code WHERE email=? AND purpose=? AND code_hash=?",
+                (normalized, purpose, _email_code_hash(normalized, purpose, code)),
             )
 
     def account_profile(self, user_id: str) -> dict[str, Any]:
@@ -390,6 +391,11 @@ class AuthStore:
                 (digest, user_id, purpose, expires.replace(microsecond=0).isoformat().replace("+00:00", "Z"), None, utc_now_iso()),
             )
         return raw
+
+    def discard_action_token(self, raw: str, purpose: str) -> None:
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        with self._session() as conn:
+            conn.execute("DELETE FROM valuesee_auth_token WHERE token_hash=? AND purpose=?", (digest, purpose))
 
     def consume_action_token(self, raw: str, purpose: str) -> str | None:
         digest = hashlib.sha256(raw.encode()).hexdigest()

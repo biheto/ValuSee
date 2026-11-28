@@ -59,7 +59,7 @@ async def protect_api(request: Request, call_next):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'"
         response.headers["X-Request-ID"] = request_id
         return response
     finally:
@@ -129,6 +129,9 @@ if web_dist.exists():
     assets_dir = web_dist / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=assets_dir), name="web-assets")
+
+    if (web_dist / "ocr").is_dir():
+        app.mount("/ocr", StaticFiles(directory=web_dist / "ocr"), name="web-ocr")
 
     public_dir = web_dist
     brand_dir = public_dir / "brand"

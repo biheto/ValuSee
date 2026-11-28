@@ -1,3 +1,4 @@
+import { money, RequestFailure } from "./shoppingClient";
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -299,24 +300,56 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
   manual_input: "手动补充",
 };
 
-const money = (value?: number) => `¥${Number(value || 0).toFixed(0)}`;
+
 
 function threadStorageKey(owner: string, threadId?: string) {
   return `valuesee-copilot-thread:${owner || "guest"}${threadId ? `:${threadId}` : ""}`;
 }
 
+type ComposerDraft = { input: string; mode: CopilotMode };
+
+function readComposer(key: string): ComposerDraft {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) || "null");
+    const mode = COPILOT_MODES.find(item => item.key === saved?.mode)?.key || "guide";
+    return { input: typeof saved?.input === "string" ? saved.input : "", mode };
+  } catch { return { input: "", mode: "guide" }; }
+}
+
+function saveComposer(key: string, draft: ComposerDraft) {
+  try {
+    if (draft.input || draft.mode !== "guide") sessionStorage.setItem(key, JSON.stringify(draft));
+    else sessionStorage.removeItem(key);
+  } catch { /* Editing still works when session storage is unavailable. */ }
+}
+
+const loginDraftKey = "valuesee-copilot-guest-handoff";
+
+function storedThreads(owner: string): CopilotThread[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem("valuesee-copilot-threads:" + owner) || "[]");
+    return Array.isArray(saved) ? saved.filter(row => typeof row?.id === "string") : [];
+  } catch { return []; }
+}
+
+function restoredMessages(owner: string, id: string, legacy = false): CopilotMessage[] {
+  try {
+    const raw = localStorage.getItem(threadStorageKey(owner, id)) || (legacy && localStorage.getItem(threadStorageKey(owner)));
+    const rows: CopilotMessage[] = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(rows) && rows.length) return rows.map(row => row.loading ? {
+      ...row, loading: false, stopped: true, content: "上次回复已中断，可以重新发送问题。",
+    } : row);
+  } catch { /* Storage can be unavailable. */ }
+  return [createWelcomeMessage()];
+}
+
+function productDiscounts(product: ConsumerProduct) {
+  return [product.coupon, product.platform_discount, product.member_discount, product.subsidy, product.pay_discount]
+    .reduce((total, value) => total + Number(value || 0), 0);
+}
+
 function finalPrice(product: ConsumerProduct) {
-  return Math.max(
-    0,
-    product.price -
-      product.coupon -
-      product.platform_discount -
-      product.member_discount -
-      product.subsidy -
-      product.pay_discount +
-      product.shipping -
-      product.gift_value,
-  );
+  return Math.max(0, Number(product.price || 0) - productDiscounts(product) + Number(product.shipping || 0));
 }
 
 function sourceLabel(provider: string) {
@@ -337,7 +370,7 @@ function createWelcomeMessage(): CopilotMessage {
     role: "assistant",
     createdAt: new Date().toISOString(),
     content:
-      "欢迎来到 ValuSee AI 导购。你可以直接说需求，比如“给我找一台适合写代码的 27 寸显示器，预算 2500”。我会把可追溯来源、候选商品、到手价和下一步追问一起整理出来。",
+      "欢迎来到 ValuSee AI 导购。告诉我想买什么、打算花多少钱，或把拿不准的商品发给我。",
   };
 }
 
@@ -436,6 +469,7 @@ function CapabilityDetail({ item, kind }: { item: CapabilityItem; kind: Capabili
 }
 
 export function ShoppingCopilotPage({
+  initialQuestion, onEnter,
   draftOwner,
   candidateCount,
   signedIn,
@@ -444,6 +478,8 @@ export function ShoppingCopilotPage({
   onOpenProduct,
   onOpenAnalyze,
 }: {
+  initialQuestion: string;
+  onEnter: () => void;
   draftOwner: string;
   candidateCount: number;
   signedIn: boolean;
@@ -457,27 +493,53 @@ export function ShoppingCopilotPage({
   onOpenProduct: (product: ConsumerProduct) => void;
   onOpenAnalyze: () => void;
 }) {
-  const [input, setInput] = useState("");
-  const [mode, setMode] = useState<CopilotMode>("guide");
+  useEffect(() => {
+    onEnter();
+    if (signedIn) { try { sessionStorage.removeItem(loginDraftKey); sessionStorage.removeItem("valuesee-guide-login-question"); } catch { /* optional storage */ } }
+    const pending = requestsRef.current;
+    return () => { for (const req of pending.values()) req.controller.abort(); pending.clear(); };
+  }, []);
+
   const [activePanel, setActivePanel] = useState<CopilotPanel>(null);
   const [selectedCapability, setSelectedCapability] = useState<{ kind: CapabilityKind; id: string } | null>(null);
-  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(() => window.matchMedia("(max-width: 940px)").matches);
   const [panelSearch, setPanelSearch] = useState("");
   const [threadSearch, setThreadSearch] = useState("");
-  const [threadId, setThreadId] = useState(() => `thread-${Date.now()}`);
-  const [threads, setThreads] = useState<CopilotThread[]>([]);
+  const [threads, setThreads] = useState(() => storedThreads(draftOwner));
+  const [entry] = useState(() => {
+    if (initialQuestion) return { input: initialQuestion, mode: "guide" as CopilotMode };
+    if (signedIn) {
+      const guest = readComposer(loginDraftKey);
+      if (guest.input) return guest;
+      try {
+        const legacy = sessionStorage.getItem("valuesee-guide-login-question");
+        if (legacy) return { input: legacy, mode: "guide" as CopilotMode };
+      } catch { /* optional storage */ }
+    }
+    return null;
+  });
+  const composerKey = (id: string) => threadStorageKey(draftOwner, id) + ":composer";
+  const [threadId, setThreadId] = useState(() => {
+    try {
+      const active = localStorage.getItem("valuesee-copilot-active:" + draftOwner);
+      const previous = threads.find(row => row.id === active)?.id || threads[0]?.id;
+      if (previous && !(entry && readComposer(composerKey(previous)).input)) return previous;
+    } catch { /* optional storage */ }
+    return `thread-${Date.now()}`;
+  });
+  const [initialDraft] = useState(() => entry || readComposer(composerKey(threadId)));
+  const [input, setInput] = useState(initialDraft.input);
+  const [mode, setMode] = useState<CopilotMode>(initialDraft.mode);
+  const [loginExpired, setLoginExpired] = useState(false);
+  const draftRef = useRef({ input, mode });
+  draftRef.current = { input, mode };
+  useEffect(() => {
+    saveComposer(composerKey(threadId), { input, mode });
+  }, [draftOwner, threadId, input, mode]);
+
   const [loadingThreads, setLoadingThreads] = useState<Record<string, boolean>>({});
   const [collapsedMessages, setCollapsedMessages] = useState<Record<string, boolean>>({});
-  const [messages, setMessages] = useState<CopilotMessage[]>(() => {
-    try {
-      const raw = localStorage.getItem(threadStorageKey(draftOwner));
-      if (!raw) return [createWelcomeMessage()];
-      const parsed = JSON.parse(raw) as CopilotMessage[];
-      return Array.isArray(parsed) && parsed.length ? parsed : [createWelcomeMessage()];
-    } catch {
-      return [createWelcomeMessage()];
-    }
-  });
+  const [messages, setMessages] = useState(() => restoredMessages(draftOwner, threadId, true));
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const activeThreadIdRef = useRef(threadId);
@@ -491,20 +553,7 @@ export function ShoppingCopilotPage({
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(threadStorageKey(draftOwner));
-      if (!raw) {
-        setMessages([createWelcomeMessage()]);
-        return;
-      }
-      const parsed = JSON.parse(raw) as CopilotMessage[];
-      setMessages(Array.isArray(parsed) && parsed.length ? parsed : [createWelcomeMessage()]);
-    } catch {
-      setMessages([createWelcomeMessage()]);
-    }
-  }, [draftOwner]);
-
-  useEffect(() => {
-    try {
+      localStorage.setItem("valuesee-copilot-active:" + draftOwner, threadId);
       localStorage.setItem(threadStorageKey(draftOwner, threadId), JSON.stringify(messages.slice(-30)));
     } catch {
       /* localStorage may be unavailable in hardened contexts. */
@@ -536,29 +585,7 @@ export function ShoppingCopilotPage({
     return firstQuery ? collapsePreview(firstQuery, 28) : "新的购物对话";
   }, [messages]);
 
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(`valuesee-copilot-threads:${draftOwner}`);
-      const saved = raw ? JSON.parse(raw) as CopilotThread[] : [];
-      setThreads(Array.isArray(saved) ? saved : []);
-    } catch {
-      setThreads([]);
-    }
-  }, [draftOwner]);
-
-  useEffect(() => {
-    const nextThread: CopilotThread = {
-      id: threadId,
-      title: currentThreadTitle,
-      preview: collapsePreview(messages[messages.length - 1]?.content || "等待你的购物需求", 46),
-      updatedAt: new Date().toISOString(),
-    };
-    setThreads((items) => {
-      const next = [nextThread, ...items.filter((item) => item.id !== threadId)].slice(0, 20);
-      try { localStorage.setItem(`valuesee-copilot-threads:${draftOwner}`, JSON.stringify(next)); } catch { /* storage is optional */ }
-      return next;
-    });
-  }, [currentThreadTitle, draftOwner, messages, threadId]);
+  useEffect(() => { updateThreadSummary(threadId, messages); }, [draftOwner, messages, threadId]);
 
   const filteredThreads = threads.filter((item) => `${item.title} ${item.preview}`.toLowerCase().includes(threadSearch.trim().toLowerCase()));
   const panelItems = useMemo(() => {
@@ -664,6 +691,7 @@ export function ShoppingCopilotPage({
     const nextThreadId = `thread-${Date.now()}`;
     activeThreadIdRef.current = nextThreadId;
     setThreadId(nextThreadId);
+    setMode("guide");
     setMessages([createWelcomeMessage()]);
     setCollapsedMessages({});
     setInput("");
@@ -672,15 +700,13 @@ export function ShoppingCopilotPage({
   }
 
   function openThread(thread: CopilotThread) {
+    if (window.matchMedia("(max-width: 940px)").matches) setRailCollapsed(true);
     activeThreadIdRef.current = thread.id;
     setThreadId(thread.id);
-    try {
-      const raw = localStorage.getItem(threadStorageKey(draftOwner, thread.id));
-      const parsed = raw ? JSON.parse(raw) as CopilotMessage[] : null;
-      setMessages(Array.isArray(parsed) && parsed.length ? parsed : [createWelcomeMessage()]);
-    } catch {
-      setMessages([createWelcomeMessage()]);
-    }
+    const draft = readComposer(composerKey(thread.id));
+    setInput(draft.input);
+    setMode(draft.mode);
+    setMessages(requestsRef.current.has(thread.id) ? readThreadMessages(thread.id) : restoredMessages(draftOwner, thread.id));
     closePanel();
   }
 
@@ -688,6 +714,12 @@ export function ShoppingCopilotPage({
     const keyword = query.trim();
     const requestThreadId = activeThreadIdRef.current;
     if (!keyword || requestsRef.current.has(requestThreadId)) return;
+    if (!signedIn || loginExpired) {
+      const key = draftOwner === "guest" ? loginDraftKey : composerKey(requestThreadId);
+      saveComposer(key, { input: keyword, mode });
+      window.location.assign("/login?redirect=" + encodeURIComponent("/?view=copilot"));
+      return;
+    }
     const requestId = ++requestSequenceRef.current;
     const controller = new AbortController();
     const userMessage: CopilotMessage = {
@@ -719,7 +751,7 @@ export function ShoppingCopilotPage({
     updateThreadSummary(requestThreadId, nextMessages);
     try {
       const history = messages
-        .filter((item) => !item.loading && item.id !== placeholderId)
+        .filter((item) => !item.loading && !item.error && !item.stopped && !item.id.startsWith("welcome-") && item.id !== placeholderId)
         .slice(-12)
         .map((item) => ({ role: item.role, content: item.content.slice(0, 3500) }));
       const response = await onChat(keyword, mode, history, controller.signal);
@@ -738,6 +770,22 @@ export function ShoppingCopilotPage({
       );
     } catch (error) {
       if (requestsRef.current.get(requestThreadId)?.id !== requestId) return;
+      if (error instanceof RequestFailure && error.status === 401) {
+        setLoginExpired(true);
+        const isActive = activeThreadIdRef.current === requestThreadId;
+        const key = composerKey(requestThreadId);
+        const draft = isActive ? draftRef.current : readComposer(key);
+        if (draft.input && draft.input !== keyword) {
+          updateThreadMessages(requestThreadId, items => items.map(item => item.id === placeholderId
+            ? { ...item, loading: false, error: true, content: "登录已过期，这条提问尚未得到回复。" }
+            : item));
+        } else {
+          updateThreadMessages(requestThreadId, items => items.filter(item => item.id !== placeholderId && item.id !== userMessage.id));
+          saveComposer(key, { input: keyword, mode: draft.mode });
+          if (isActive) setInput(keyword);
+        }
+        return;
+      }
       const content = error instanceof Error ? error.message : "搜索失败，请稍后再试";
       updateThreadMessages(requestThreadId, (items) =>
         items.map((item) =>
@@ -772,19 +820,18 @@ export function ShoppingCopilotPage({
 
   return (
     <section className={`copilot-page${railCollapsed ? " is-rail-collapsed" : ""}`}>
-      <aside className="copilot-thread-rail">
+      <aside className="copilot-thread-rail" id="guide-history">
         <div className="copilot-rail-brand">
-          <img src="/brand/logo-icon.png" alt="" />
+          <img src="/brand/market/guide.webp" alt="" />
           <div><strong>ValuSee</strong><span>AI 导购</span></div>
         </div>
-        <button type="button" className="copilot-new-thread" onClick={startNewConversation}>
+        <button type="button" className="copilot-new-thread" onClick={() => { startNewConversation(); if (window.matchMedia("(max-width: 940px)").matches) setRailCollapsed(true); }}>
           <Plus size={17} />
           开启新对话
         </button>
         <label className="copilot-thread-search">
           <Search size={15} />
           <input value={threadSearch} onChange={(event) => setThreadSearch(event.target.value)} placeholder="搜索对话" />
-          <kbd>⌘ K</kbd>
         </label>
         <div className="copilot-thread-filter"><span>对话历史</span><small>{filteredThreads.length}</small></div>
         <div className="copilot-thread-list">
@@ -804,13 +851,12 @@ export function ShoppingCopilotPage({
       </aside>
       <header className="copilot-head">
         <div>
-          <span className="section-kicker">AI 导购工作台</span>
-          <h1>{currentThreadTitle}</h1>
-          <p>ValuSee AI 导购会围绕预算、用途、SKU 和来源证据持续追问，帮你把购买决定说清楚。</p>
+          <h1>{messages.some(item => item.role === "user") ? currentThreadTitle : "AI 导购"}</h1>
+
         </div>
         <div className="copilot-top-actions">
-          <button type="button" title={railCollapsed ? "展开对话栏" : "收起对话栏"} aria-label={railCollapsed ? "展开对话栏" : "收起对话栏"} onClick={() => setRailCollapsed((value) => !value)}><PanelLeft size={16} /></button>
-          <button type="button" className="copilot-top-user" title="用户账户"><UserRound size={16} /></button>
+          <button type="button" aria-controls="guide-history" aria-expanded={!railCollapsed} title={railCollapsed ? "展开对话栏" : "收起对话栏"} aria-label={railCollapsed ? "展开对话栏" : "收起对话栏"} onClick={() => setRailCollapsed((value) => !value)}><PanelLeft size={16} /><span className="guide-history-label">对话历史</span></button>
+
         </div>
       </header>
 
@@ -818,8 +864,7 @@ export function ShoppingCopilotPage({
         <section className="copilot-stream panel">
           <div className="copilot-stream-head">
             <div>
-              <span>当前对话</span>
-              <h2>和 ValuSee 一起做决定</h2>
+              <h2>导购服务</h2>
             </div>
             <div className="copilot-context-actions">
               <button type="button" onClick={onOpenAnalyze} disabled={!candidateCount}><ArrowUpRight size={15} />对比工作台 {candidateCount || ""}</button>
@@ -830,7 +875,23 @@ export function ShoppingCopilotPage({
           </div>
 
           <div className="copilot-list" ref={listRef}>
-            {messages.map((message) => {
+            {messages.map((message, index) => {
+              if (message.id.startsWith("welcome-") && messages.length === 1) {
+                return <article key={message.id} className="copilot-message assistant guide-greeting">
+                  <div className="guide-greeting-head"><img src="/brand/market/guide.webp" alt="" />
+                    <div><small>欢迎来到 ValuSee AI 导购</small><h2>今天想挑点什么？</h2></div>
+                  </div>
+                  <div className="guide-services">
+                    {[
+                      { photo: "desk", label: "按预算挑商品", question: "想在预算内选一款适合我的商品，应该先比较哪些参数？", Icon: Search },
+                      { photo: "coffee", label: "算算到手价", question: "优惠券、平台补贴和运费怎么算进到手价？", Icon: SlidersHorizontal },
+                      { photo: "camera", label: "核对是否同款", question: "不同店铺的商品标题很像，怎么核对型号、版本和保修？", Icon: ShieldCheck },
+                    ].map(({ photo, label, question }) => <button key={label} onClick={() => { setInput(question); inputRef.current?.focus(); }}>
+                      <img src={`/brand/market/${photo}.webp`} alt=""/><strong>{label}</strong><ChevronRight size={14}/>
+                    </button>)}
+                  </div>
+                </article>;
+              }
               const canCollapse = message.role === "assistant" && !message.loading;
               const collapsed = Boolean(collapsedMessages[message.id]);
               return (
@@ -840,7 +901,7 @@ export function ShoppingCopilotPage({
                 >
                   <div className="copilot-message-topline">
                     <div className="copilot-message-badge">
-                      {message.role === "user" ? <span className="copilot-message-avatar user"><UserRound size={14} /></span> : <img className="copilot-message-avatar" src="/brand/xiaozhi.png" alt="ValuSee" />}
+                      {message.role === "user" ? <span className="copilot-message-avatar user"><UserRound size={14} /></span> : <img className="copilot-message-avatar" src="/brand/market/guide.webp" alt="ValuSee" />}
                       <span>{message.role === "user" ? "我" : "ValuSee"} · {modeLabel(message.mode)}</span>
                     </div>
                     {canCollapse && (
@@ -862,6 +923,11 @@ export function ShoppingCopilotPage({
                     ) : (
                       <p>{message.content}</p>
                     )}
+
+                    {(message.error || message.stopped) && <button type="button" className="guide-restore" onClick={() => {
+                      const previous = messages.slice(0, index).reverse().find(item => item.role === "user");
+                      if (previous) { setInput(previous.query || previous.content); inputRef.current?.focus(); }
+                    }}>重新编辑问题</button>}
 
                     {!collapsed && message.response && (
                       <>
@@ -910,16 +976,10 @@ export function ShoppingCopilotPage({
                                     <p>
                                       {product.store_name || product.platform || "来源待确认"} · {product.model || product.sku || "规格待确认"}
                                     </p>
-                                    <strong>{money(finalPrice(product))}</strong>
+                                    <strong>{product.price > 0 ? money(finalPrice(product)) : "待核价"}</strong>
                                     <small>
                                       页面价 {money(product.price)} · 优惠{" "}
-                                      {money(
-                                        product.coupon +
-                                          product.platform_discount +
-                                          product.member_discount +
-                                          product.subsidy +
-                                          product.pay_discount,
-                                      )}
+                                      {money(productDiscounts(product))}
                                     </small>
                                   </div>
                                   <div className="copilot-result-actions">
@@ -957,8 +1017,14 @@ export function ShoppingCopilotPage({
           </div>
 
           <form className="copilot-composer" onSubmit={handleSubmit}>
+            {loginExpired && <div className="guide-login-notice" role="alert"><span>登录已过期，重新登录后可继续提问。</span>
+              <button type="button" onClick={() => {
+                saveComposer(composerKey(threadId), { input, mode });
+                window.location.assign("/login?redirect=" + encodeURIComponent("/?view=copilot"));
+              }}>重新登录</button></div>}
             <textarea
               ref={inputRef}
+              aria-label="购物问题"
               value={input}
               onChange={(event) => setInput(event.target.value)}
               placeholder="例如：给我找一台适合代码办公的 27 英寸显示器，预算 2500 元"
@@ -967,7 +1033,7 @@ export function ShoppingCopilotPage({
             <div className="copilot-composer-bar">
               <div className="copilot-pills">
                 <button type="button" className="copilot-mode-pill is-active" aria-pressed="true" onClick={() => openPanel("mode")}><SlidersHorizontal size={13} />{activeMode.label}<span className="copilot-mode-status">当前</span></button>
-                {QUICK_PROMPTS.map((item) => (
+                {messages.some(message => message.role === "user") && QUICK_PROMPTS.map((item) => (
                   <button type="button" key={item} onClick={() => runQuickPrompt(item)}>
                     {item}
                   </button>
@@ -1120,7 +1186,7 @@ export function ShoppingCopilotPage({
                     <div>
                       <strong>{product.title}</strong>
                       <span>
-                        {sourceLabel(result.provider)} · {money(finalPrice(product))}
+                        {sourceLabel(result.provider)} · {product.price > 0 ? money(finalPrice(product)) : "待核价"}
                       </span>
                     </div>
                     <button type="button" title="加入对比" onClick={() => onAddCandidate(product)}>
@@ -1167,7 +1233,7 @@ export function ShoppingCopilotPage({
               <button type="button" title="关闭" onClick={closePanel}><X size={18} /></button>
             </header>
             {!(activePanel === "capabilities" && selectedCapabilityItem) && (
-              <label className="copilot-modal-search"><SearchCode size={17} /><input autoFocus value={panelSearch} onChange={(event) => setPanelSearch(event.target.value)} placeholder={activePanel === "mode" ? "搜索模式" : "搜索名称、能力或关键词"} /><kbd>⌘ K</kbd></label>
+              <label className="copilot-modal-search"><SearchCode size={17} /><input autoFocus value={panelSearch} onChange={(event) => setPanelSearch(event.target.value)} placeholder={activePanel === "mode" ? "搜索模式" : "搜索名称、能力或关键词"} /></label>
             )}
             {activePanel === "search" && (
               <div className="copilot-search-results">
@@ -1193,7 +1259,7 @@ export function ShoppingCopilotPage({
             )}
             {activePanel === "sources" && <div className="copilot-modal-list copilot-source-modal">{(latestResponse?.sources || []).filter((source) => !panelSearch.trim() || `${source.provider} ${source.source_type || ""}`.toLowerCase().includes(panelSearch.toLowerCase())).map((source) => <article key={`${source.source_type}-${source.provider}-${source.status}`}><strong>{sourceTypeLabel(source.source_type)} · {sourceLabel(source.provider)}</strong><span>{source.status === "ok" ? `${source.count || 0} 条结果` : sourceHealthText(source.status)}</span><small>{source.status === "ok" ? "已返回可追溯证据" : source.message || source.error || "请检查配置或更换关键词"}</small></article>)}{(latestResponse?.citations || []).filter((citation) => !panelSearch.trim() || `${citation.title} ${citation.domain}`.toLowerCase().includes(panelSearch.toLowerCase())).map((citation) => <a className="copilot-modal-citation" key={`citation-${citation.id}`} href={citation.url} target="_blank" rel="noreferrer"><b>[{citation.id}]</b><span><strong>{citation.title}</strong><small>{sourceTypeLabel(citation.source_type)} · {citation.domain}{citation.published_at ? ` · ${citation.published_at}` : ""}</small></span><ExternalLink size={15} /></a>)}{!latestResponse?.sources.length && <div className="copilot-modal-empty">发送一次商品需求后，这里会展示商品、网页和知识库来源。</div>}</div>}
             {activePanel === "followups" && <div className="copilot-modal-list">{followUps.filter((item) => !panelSearch.trim() || `${item.label} ${item.hint}`.toLowerCase().includes(panelSearch.toLowerCase())).map((item) => <button type="button" key={item.label} onClick={() => { setActivePanel(null); runMessageSearch(item.query); }}><span><strong>{item.label}</strong><small>{item.hint}</small></span><ChevronRight size={15} /></button>)}</div>}
-            {activePanel === "evidence" && <div className="copilot-modal-products">{latestResults.map((result) => { const product = result.product; return <article key={`${result.provider}-${product.url}-${product.sku}`}><div className="copilot-mini-thumb">{product.image_url ? <img src={product.image_url} alt="" /> : <Laptop size={18} />}</div><span><strong>{product.title}</strong><small>{sourceLabel(result.provider)} · {money(finalPrice(product))}</small></span><button type="button" onClick={() => onAddCandidate(product)}><Plus size={14} /></button></article>; })}{!latestResults.length && <div className="copilot-modal-empty">当前对话还没有候选商品。</div>}</div>}
+            {activePanel === "evidence" && <div className="copilot-modal-products">{latestResults.map((result) => { const product = result.product; return <article key={`${result.provider}-${product.url}-${product.sku}`}><div className="copilot-mini-thumb">{product.image_url ? <img src={product.image_url} alt="" /> : <Laptop size={18} />}</div><span><strong>{product.title}</strong><small>{sourceLabel(result.provider)} · {product.price > 0 ? money(finalPrice(product)) : "待核价"}</small></span><button type="button" onClick={() => onAddCandidate(product)}><Plus size={14} /></button></article>; })}{!latestResults.length && <div className="copilot-modal-empty">当前对话还没有候选商品。</div>}</div>}
           </section>
         </div>
       )}

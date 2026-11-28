@@ -1,6 +1,7 @@
 export async function recognizeProductScreenshot(file: File, onProgress?: (progress: number) => void): Promise<string> {
   const { createWorker, OEM } = await import('tesseract.js');
   const worker = await createWorker(['chi_sim', 'eng'], OEM.LSTM_ONLY, {
+    workerBlobURL: false,
     workerPath: '/ocr/worker.min.js',
     corePath: '/ocr/core',
     langPath: '/ocr/lang',

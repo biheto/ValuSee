@@ -47,9 +47,18 @@ class ShoppingState(TypedDict, total=False):
 _MODEL_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 
 
-def shopping_decision_graph_runner(state: dict[str, Any]) -> dict[str, Any]:
+def shopping_decision_graph_runner(state: dict[str, Any], on_event=None) -> dict[str, Any]:
     graph = _build_graph()
-    return graph.invoke(state)
+    if on_event is None:
+        return graph.invoke(state)
+    count = len(state.get("events", []))
+    latest = state
+    for latest in graph.stream(state, stream_mode="values"):
+        events = latest.get("events", [])
+        for event in events[count:]:
+            on_event(event)
+        count = len(events)
+    return latest
 
 
 def _build_graph():

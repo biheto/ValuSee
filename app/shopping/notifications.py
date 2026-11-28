@@ -6,9 +6,12 @@ import json
 import os
 import smtplib
 import ssl
+from http.client import HTTPException, HTTPSConnection
 from email.message import EmailMessage
 from datetime import datetime
 from urllib.request import Request, urlopen
+
+from app.core.config import settings
 
 
 def deliver_notification(
@@ -62,7 +65,7 @@ def delivery_retry_required(notification: dict, result: str, preferences: dict) 
     delivered = set(result.split("+"))
     if os.getenv("VALUSee_NOTIFICATION_WEBHOOK_URL", "").strip() and "webhook" not in delivered:
         return True
-    if preferences.get("email_enabled", True) and os.getenv("VALUSee_SMTP_HOST", "").strip() and "email" not in delivered:
+    if preferences.get("email_enabled", True) and _email_transport() in {"resend", "smtp"} and "email" not in delivered:
         from app.auth.service import auth_store
         user = auth_store.get_user(str(notification["user_id"]))
         return bool(user and user.get("email"))
@@ -70,6 +73,8 @@ def delivery_retry_required(notification: dict, result: str, preferences: dict) 
 
 
 def _deliver_email(notification: dict[str, object]) -> bool:
+    if _email_transport() not in {"smtp", "resend"}:
+        return False
     try:
         from app.auth.service import auth_store
 
@@ -82,15 +87,57 @@ def _deliver_email(notification: dict[str, object]) -> bool:
         return False
 
 
+def _email_transport() -> str:
+    configured = os.getenv("VALUSee_EMAIL_TRANSPORT", "").strip().lower()
+    if configured:
+        return configured
+    if os.getenv("RESEND_API_KEY", "").strip() or os.getenv("RESEND_FROM", "").strip():
+        return "resend"
+    return "smtp" if os.getenv("VALUSee_SMTP_HOST", "").strip() else "console"
+
+
+def local_email_preview() -> bool:
+    return (
+        _email_transport() == "console"
+        and settings.app_env.lower() not in {"prod", "production"}
+        and os.getenv("APP_ENV", "").lower() not in {"prod", "production"}
+    )
+
+
+def _send_resend_email(recipient: str, subject: str, content: str) -> bool:
+    key = os.getenv("RESEND_API_KEY", "").strip()
+    sender = os.getenv("RESEND_FROM", "").strip()
+    if not key or not sender:
+        return False
+    client = HTTPSConnection("api.resend.com", timeout=8)
+    try:
+        payload = {"from": sender, "to": [recipient], "subject": subject, "text": content}
+        client.request("POST", "/emails", body=json.dumps(payload).encode(), headers={
+            "Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "ValuSee/0.1",
+        })
+        with client.getresponse() as response:
+            if not 200 <= response.status < 300:
+                return False
+            receipt = json.loads(response.read(16384))
+            return isinstance(receipt, dict) and isinstance(receipt.get("id"), str) and bool(receipt["id"].strip())
+    except (OSError, HTTPException, ValueError):
+        return False
+    finally:
+        client.close()
+
+
 def send_transactional_email(recipient: str, subject: str, content: str) -> bool:
-    transport = os.getenv("VALUSee_EMAIL_TRANSPORT", "smtp").strip().lower()
-    app_env = os.getenv("APP_ENV", "dev").lower()
-    if transport == "console" and app_env not in {"prod", "production"}:
-        return bool(recipient)
+    transport = _email_transport()
+    if not recipient:
+        return False
+    if transport == "console":
+        return local_email_preview()
+    if transport == "resend":
+        return _send_resend_email(recipient, subject, content)
+    if transport != "smtp":
+        return False
     host = os.getenv("VALUSee_SMTP_HOST", "").strip()
-    if not host and app_env not in {"prod", "production"}:
-        return bool(recipient)
-    if not host or not recipient:
+    if not host:
         return False
     try:
         port = int(os.getenv("VALUSee_SMTP_PORT", "465"))
