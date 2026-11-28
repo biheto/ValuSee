@@ -52,6 +52,7 @@ export function AuthPage() {
   }, [codeCooldown]);
 
   function switchMode(next: AuthMode) {
+    captchaRequestKey.current = '';
     setMode(next);
     setNotice('');
     setNoticeError(false);
@@ -62,7 +63,11 @@ export function AuthPage() {
     setCaptchaCode('');
     setCaptchaId('');
     if (next !== 'reset') setResetToken('');
-    window.history.replaceState({}, '', next === 'register' ? '/register' : next === 'forgot' ? '/login?mode=forgot' : '/login');
+    const target = new URL(next === 'register' ? '/register' : '/login', window.location.origin);
+    if (next === 'forgot') target.searchParams.set('mode', 'forgot');
+    const back = redirectTarget();
+    if (back !== '/') target.searchParams.set('redirect', back);
+    window.history.replaceState({}, '', target.pathname + target.search);
   }
 
   useEffect(() => {
@@ -132,9 +137,8 @@ export function AuthPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token: resetToken, new_password: password, confirm_password: confirmPassword }),
         });
+        switchMode('login');
         setNotice('密码已更新，请使用新密码登录。');
-        setMode('login');
-        window.history.replaceState({}, '', '/login');
         return;
       }
       const path = mode === 'register' ? '/api/v1/auth/register' : '/api/v1/auth/login';

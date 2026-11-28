@@ -19,13 +19,15 @@ async function register(page: Page) {
   return email;
 }
 
-test('password reset email opens a validated double-entry reset flow', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name.includes('mobile'), 'covered once on desktop');
+test('password reset email opens a validated double-entry reset flow', async ({ page }) => {
   const email = await register(page);
 
-  await page.getByRole('button', { name: '端到端测试用户' }).click();
+  await page.goto('/?view=account');
+  await page.getByRole('button', { name: /管理登录/ }).click();
   await page.getByRole('button', { name: '退出登录' }).click();
-  await page.getByRole('button', { name: '本地账户' }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('valuesee-token'))).toBeNull();
+  await page.goto('/?view=account');
+  await page.getByRole('button', { name: /登录 \/ 注册/ }).click();
   await expect(page).toHaveURL(/\/login/);
   await page.getByRole('button', { name: '忘记密码' }).click();
   await page.getByLabel('邮箱', { exact: true }).fill(email);
@@ -37,15 +39,25 @@ test('password reset email opens a validated double-entry reset flow', async ({ 
   expect(resetToken).toBeTruthy();
   await expect(page.getByText(/重置邮件将发送到邮箱/)).toBeVisible();
 
-  await page.goto(`/login?reset_token=${encodeURIComponent(resetToken)}`);
+  await page.goto(`/?reset_token=${encodeURIComponent(resetToken)}`);
   await expect(page.getByRole('heading', { name: '重置密码' })).toBeVisible();
   await page.getByLabel('新密码', { exact: true }).fill('New-password-2026');
   await page.getByLabel('确认密码').fill('not-the-same');
   await page.getByRole('button', { name: '更新密码' }).click();
   await expect(page.getByText('两次输入的密码不一致')).toBeVisible();
   await page.getByLabel('确认密码').fill('New-password-2026');
+  const loginChallenge = page.waitForResponse(response => response.url().endsWith('/auth/captcha'));
   await page.getByRole('button', { name: '更新密码' }).click();
   await expect(page.getByText('密码已更新，请使用新密码登录。')).toBeVisible();
+  const captcha = await (await loginChallenge).json();
+  await page.getByLabel('邮箱', { exact: true }).fill(email);
+  await page.getByLabel('密码', { exact: true }).fill('New-password-2026');
+  await page.getByLabel('图形验证码输入').fill(captcha.code);
+  const loggedIn = page.waitForResponse(response => response.url().endsWith('/auth/login'));
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  expect((await loggedIn).status()).toBe(200);
+  await page.waitForURL(url => url.pathname === '/' && !url.searchParams.has('reset_token'));
+  await expect.poll(() => page.evaluate(() => Boolean(localStorage.getItem('valuesee-token')))).toBe(true);
 });
 
 test.describe('consumer account navigation', () => {
