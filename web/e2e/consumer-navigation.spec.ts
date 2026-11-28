@@ -12,7 +12,7 @@ test('password reset email opens a validated double-entry reset flow', async ({ 
   await page.waitForURL(url => url.pathname === '/' && !url.search);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('valuesee-token'))).toBeNull();
   await page.goto('/?view=account');
-  await page.getByRole('button', { name: /登录 \/ 注册/ }).click();
+  await page.locator('.member-card').getByRole('button', { name: '登录 / 注册', exact: true }).click();
   await expect(page).toHaveURL(/\/login/);
   await page.getByRole('button', { name: '忘记密码' }).click();
   await page.getByLabel('邮箱', { exact: true }).fill(email);
