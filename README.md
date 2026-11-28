@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="web/public/brand/logo-main.png" alt="ValuSee 见值" width="680" />
+  <img src="web/public/brand/logo-main.png" alt="ValuSee 见值" width="260" />
 
   # ValuSee 见值
 

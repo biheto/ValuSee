@@ -160,7 +160,10 @@ def test_browser_extension_download_contains_installable_manifest() -> None:
         assert {"manifest.json", "background.js", "content.js", "popup.html", "popup.js", "popup.css"} <= names
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["manifest_version"] == 3
-        assert manifest["version"] == "0.4.5"
+        assert manifest["version"] == "0.4.6"
+        icon = archive.read(manifest["icons"]["128"])
+        assert icon[:8] == b"\x89PNG\r\n\x1a\n"
+        assert int.from_bytes(icon[16:20], "big") == int.from_bytes(icon[20:24], "big") == 128
         assert "scripting" in manifest["permissions"]
         assert "https://api.valusee.com/*" in manifest["host_permissions"]
         assert "https://*.yangkeduo.com/*" in manifest["host_permissions"]

@@ -1,6 +1,7 @@
 import { ArrowLeft, CheckCircle2, Loader2, LockKeyhole, Mail, RefreshCw, ShieldCheck, UserRound } from 'lucide-react';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import type React from 'react';
+import { BrandMark } from './BrandArt';
 import { formatApiError } from './apiError';
 import { apiUrl } from './runtime';
 
@@ -190,7 +191,7 @@ export function AuthPage() {
 
   return (
     <main className="auth-page market-auth">
-      <div className="auth-mast"><a className="auth-home" href="/"><img src="/brand/logo-icon.png" alt=""/>ValuSee</a><a className="auth-back" href={redirectTarget()}>
+      <div className="auth-mast"><a className="auth-home" href="/"><BrandMark /><span>ValuSee</span></a><a className="auth-back" href={redirectTarget()}>
         <ArrowLeft size={16} />
         返回购物
       </a></div>

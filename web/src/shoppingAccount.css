@@ -2,7 +2,7 @@
 .market-auth { display:block; min-height:100dvh; padding:0 max(20px,calc((100vw - 1080px)/2)) 40px; background:#f7f5f2; color:#302821; }
 .auth-mast { display:flex; align-items:center; justify-content:space-between; height:72px; }
 .auth-home { display:flex; align-items:center; gap:9px; font-weight:700; color:#322820; text-decoration:none; font-size:22px; }
-.auth-home img { width:34px; height:34px; border-radius:8px; }
+.auth-home .brand-mark { width:34px; height:34px; }
 .market-auth .auth-back { position:static; padding:0; border:none; background:transparent; box-shadow:none; color:#655649; }
 .auth-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(330px,.87fr); align-items:stretch; margin:clamp(12px,4vh,50px) auto; border-radius:16px; overflow:hidden; background:white; border:1px solid #e7ddd4; }
 .auth-photo { position:relative; min-height:420px; overflow:hidden; display:grid; grid-template-rows:minmax(0,1fr) auto; background:#eadfce; }

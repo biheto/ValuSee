@@ -92,7 +92,7 @@ Brand assets supplied by the product owner are stored under `web/public/brand/` 
 - Xiaozhi character IP and promotional scenes;
 - store listing and showcase images.
 
-Runtime branding no longer depends on loading the large PNG logo, wordmark, or mascot files. `web/src/BrandArt.tsx` provides reusable React/CSS `BrandMark`, `BrandWordmark`, and `ValueMascot` components that preserve the coral price-tag shape, yellow “见” glyph, mint check, sparkle, and Xiaozhi character cues. This removes broken deployment paths and keeps the artwork sharp at every rendered size; the original images remain reference and store-listing material only.
+The current ValuSee mark is drawn in `web/public/brand/mark.svg`. Its clipped upper-right corner echoes a price tag, and the strokes form the character 见. The storefront, shopping guide, account pages and admin header share the same `BrandMark` component. The favicon uses the vector directly. The home-screen and extension icons are PNG exports of the same drawing, with additional safe space in the maskable version. Xiaozhi retains its own character artwork.
 
 ## Release status
 

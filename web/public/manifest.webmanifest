@@ -6,7 +6,7 @@
   "scope": "/",
   "display": "standalone",
   "background_color": "#f6f8f5",
-  "theme_color": "#e45f69",
+  "theme_color": "#c84415",
   "lang": "zh-CN",
   "categories": ["shopping", "finance", "utilities"],
   "icons": [

@@ -1,5 +1,5 @@
-const CACHE_NAME = 'valuesee-shell-v2';
-const SHELL = ['/', '/manifest.webmanifest', '/brand/icon-192.png', '/brand/icon-512.png'];
+const CACHE_NAME = 'valuesee-shell-v3';
+const SHELL = ['/', '/manifest.webmanifest', '/brand/mark.svg', '/brand/icon-192.png', '/brand/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL)));

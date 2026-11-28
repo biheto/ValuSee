@@ -153,7 +153,6 @@
   .shopping-shell .app-header nav button svg { display: none; }
 }
 
-.shopping-shell .brand-mark-glyph { text-shadow: none; }
 .shopping-shell .brand-lockup > div > span { color: #67645f; }
 
 .entry-return { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; padding: 9px 14px; border-radius: 10px; background: #fff0e1; color: #6d432d; font-size: 14px; }

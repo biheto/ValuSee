@@ -1,20 +1,14 @@
-import { Check, Sparkles } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { useState } from 'react';
 
-export function BrandMark({ compact = false }: { compact?: boolean }) {
-  return (
-    <span className={`brand-mark${compact ? ' brand-mark-compact' : ''}`} aria-hidden="true">
-      <Sparkles className="brand-mark-spark" strokeWidth={3} />
-      <span className="brand-mark-glyph">见</span>
-      <span className="brand-mark-corner"><Check strokeWidth={4} /></span>
-    </span>
-  );
+export function BrandMark() {
+  return <img className="brand-mark" src="/brand/mark.svg" alt="" width={42} height={42} />;
 }
 
 export function BrandWordmark() {
   return (
     <div className="brand-wordmark" aria-label="ValuSee 见值">
-      <BrandMark compact />
+      <BrandMark />
       <div><strong>ValuSee</strong><span>见值</span></div>
     </div>
   );
