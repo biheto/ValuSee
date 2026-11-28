@@ -1,19 +1,15 @@
+import { register } from './register';
 import { expect, test } from '@playwright/test';
 
 test('switching from a saved session uses the current login challenge and returns to the original page', async ({ page }) => {
-  await page.addInitScript(() => {
-    if (!sessionStorage.getItem('session-fixture')) {
-      localStorage.setItem('valuesee-token', 'previous-test-session');
-      localStorage.setItem('valuesee-account-name', '测试账户');
-      sessionStorage.setItem('session-fixture', '1');
-    }
-  });
+  await register(page);
+  const token = await page.evaluate(() => localStorage.getItem('valuesee-token'));
   let challenges = 0;
   await page.route('**/api/v1/auth/captcha', route => route.fulfill({ json: {
     captcha_id: 'challenge-' + (++challenges), image: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>',
   } }));
   await page.route('**/api/v1/auth/login', route => route.fulfill({ json: {
-    user: { display_name: '新账户' }, access_token: 'next-test-session',
+    user: { display_name: '新账户' }, access_token: token,
   } }));
   await page.goto('/?view=account');
   await page.getByRole('button', { name: /管理登录/ }).click();

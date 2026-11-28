@@ -18,7 +18,7 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Heade
 from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 
 from app.agents.marketplace_tools import check_permission, list_tools
-from app.auth.service import auth_store, bearer_subject
+from app.auth.service import SessionStoreUnavailable, auth_store, bearer_subject
 from app.benchmark_runner import (
     run_collaboration_benchmark,
     run_llm_benchmark,
@@ -205,6 +205,8 @@ def _request_user(authorization: str | None) -> str:
             authorization,
             allow_local=settings.app_env.lower() not in {"prod", "production"},
         )
+    except SessionStoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=401, detail=str(exc), headers={"WWW-Authenticate": "Bearer"}) from exc
 

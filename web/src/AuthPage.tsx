@@ -174,6 +174,7 @@ export function AuthPage() {
           mfa_code: mfaCode,
         }),
       });
+      sessionStorage.removeItem('valuesee-session-expired');
       localStorage.setItem('valuesee-token', result.access_token);
       localStorage.setItem('valuesee-account-name', result.user.display_name || email);
       window.location.href = redirectTarget();

@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 
 from fastapi.testclient import TestClient
 
-from app.auth.service import AuthStore, _totp
+from app.auth.service import AuthStore, _totp, auth_store, issue_token
 from app.main import app
 
 
@@ -218,3 +218,22 @@ def test_export_hides_session_secrets_and_owner_deletion_cleans_family():
         store.delete_account(owner["user_id"])
         with store._session() as conn:
             assert conn.execute("SELECT 1 FROM valuesee_family_member WHERE family_id=?", (family["family_id"],)).fetchone() is None
+
+
+def test_record_reads_distinguish_session_store_failure_from_rejected_session(monkeypatch):
+    def unavailable(*_args):
+        raise ConnectionError("session storage offline")
+
+    token = issue_token("test-shopper", session_id="test-session")
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {token}"}
+    monkeypatch.setattr(auth_store, "validate_session", unavailable)
+    response = client.get("/api/v1/shopping/saved-groups", headers=headers)
+    assert response.status_code == 503
+    assert "WWW-Authenticate" not in response.headers
+    assert "session storage offline" not in response.text
+
+    monkeypatch.setattr(auth_store, "validate_session", lambda *_: False)
+    response = client.get("/api/v1/shopping/saved-groups", headers=headers)
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"

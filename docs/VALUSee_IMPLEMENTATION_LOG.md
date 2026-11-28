@@ -98,6 +98,8 @@ The current ValuSee mark is drawn in `web/public/brand/mark.svg`. Its clipped up
 
 ## Latest product iteration
 
+- Account refresh checks the session on its first record read and then reads up to three records concurrently. A rejected session stops background polling and offers sign-in with a return URL. A failed session-store lookup returns HTTP 503 so that a temporary outage preserves the login. Partial read failures identify the affected records and can be retried in place.
+
 - Server-backed user profile, comparison list, decision report history, notification preferences, monitor editing, and correction feedback are now part of the consumer workflow.
 - Admin feedback review and business outcome metrics close the loop between user corrections and product quality: completion, acceptance, monitor conversion, resolution, savings, and P95 latency.
 - PWA manifest, responsive install icons, and a private-data-safe offline shell are included in the release build.

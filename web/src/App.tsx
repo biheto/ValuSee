@@ -1,4 +1,5 @@
 import { SettingsPanel, type ShoppingProfile, type NotificationPreference, type UserLLMConfig } from "./ShoppingSettings";
+import { accountRecord, useAccountRecords, useShoppingSession } from "./useAccountRecords";
 import { useShoppingAction } from "./useShoppingAction";
 import { ArrowLeft, Bell, Camera, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, Compass, Crown, Clock3, FileText, Download, GripVertical, ImageDown, ListFilter, Printer, ExternalLink, MessageSquareWarning, Save, Settings, History, Heart, Link2, LifeBuoy, LogOut, Loader2, Plus, Receipt, Search, Share2, MessageSquare, ShieldCheck, ShoppingBag, Sparkles, Trash2, Upload, Users, UserRound } from "lucide-react";
 import { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -305,9 +306,13 @@ function locationSupport() {
 }
 
 export function App() {
-  const [draftOwner, setDraftOwner] = useState(currentDraftOwner);
+  const session = useShoppingSession();
+  return <ShoppingApp key={session.token || "guest"} session={session} />;
+}
+
+function ShoppingApp({ session }: { session: ReturnType<typeof useShoppingSession> }) {
+  const [draftOwner] = useState(currentDraftOwner);
   const initialDraft = useRef(readShoppingDraft(draftOwner));
-  const loadedDraftOwner = useRef(draftOwner);
   const skipDraftSave = useRef(true);
   const [view, setView] = useState<View>(locationView);
   const [supportTarget, setSupportTarget] = useState<string | null>(locationSupport);
@@ -407,7 +412,7 @@ export function App() {
   const [paidPrice, setPaidPrice] = useState<string | null>(null);
   const modelSettings = useRef(false);
   const [accountOpen, setAccountOpen] = useState(false);
-  const [accountName, setAccountName] = useState(localStorage.getItem("valuesee-account-name") || "本地账户");
+  const [accountName, setAccountName] = useState(localStorage.getItem("valuesee-account-name") || "我的账户");
   const [navigationVariant, setNavigationVariant] = useState("control");
   const [navigationWidth, setNavigationWidth] = useState(() => {
     const stored = localStorage.getItem("valuesee-navigation-width");
@@ -460,81 +465,22 @@ export function App() {
   }
 
   useEffect(() => { if (view !== "settings") modelSettings.current = false; }, [view]);
-  const refreshSequence = useRef(0);
-  const [recordsError, setRecordsError] = useState("");
-  const [libraryStatus, setLibraryStatus] = useState<Record<string, "ready" | "login" | "error">>({});
-  const refreshRecords = async () => {
-    const sequence = ++refreshSequence.current;
-    const owner = currentDraftOwner();
-    const failures: string[] = [];
-    const tracked = ["saved", "notifications", "profile", "notification-preferences", "llm-config"];
-    async function load<T>(path: string, label: string, apply: (data: T) => void) {
-      try {
-        const options = { signal: AbortSignal.timeout(15000) };
-        const url = "/api/v1/shopping/" + path;
-        let data: T = await request<T>(url, options);
-        const size = path === "saved" ? 200 : path === "notifications" ? 100 : 0;
-        if (size && Array.isArray(data) && data.length === size) {
-          const identity = (row: { saved_id?: string; notification_id?: string }) => row.saved_id ?? row.notification_id;
-          const unique = new Map(data.map(row => [identity(row), row]));
-          for (let offset = size; sequence === refreshSequence.current && owner === currentDraftOwner(); offset += size) {
-            const next = await request<typeof data>(url + "?offset=" + offset, options);
-            const previousSize = unique.size;
-            for (const row of next) unique.set(identity(row), row);
-            if (next.length < size || unique.size === previousSize) break;
-          }
-          data = Array.from(unique.values()) as T;
-        }
-        if (sequence === refreshSequence.current && owner === currentDraftOwner()) {
-          apply(data);
-          if (tracked.includes(path))
-            setLibraryStatus(old => old[path] === "ready" ? old : { ...old, [path]: "ready" });
-        }
-      } catch (err) {
-        failures.push(label);
-        if (tracked.includes(path) && sequence === refreshSequence.current && owner === currentDraftOwner()) {
-          const state = err instanceof RequestFailure && err.status === 401 ? "login" : "error";
-          setLibraryStatus(old => old[path] === "ready" && state === "error" && ["profile", "notification-preferences", "llm-config"].includes(path)
-            ? old : { ...old, [path]: state });
-          if (state === "login") {
-            if (path === "saved") { setSavedItems([]); setSavedGroups([]); } else if (path === "notifications") setNotifications([]);
-          }
-        }
-      }
-    }
-    await Promise.all([
-      load<Monitor[]>("monitors", "价格监控", setMonitors),
-      load<Purchase[]>("purchases", "购买记录", setPurchases),
-      load<Capture[]>("extension/captures", "采集", rows => setCaptures(rows.filter(item => item.status === "pending_confirmation"))),
-      load<Notification[]>("notifications", "提醒", setNotifications),
-      load<SavedReport[]>("reports", "报告", setReports),
-      load<SavedComparison[]>("comparisons", "对比清单", setComparisons),
-      load<{ profile: Partial<ShoppingProfile> }>("profile", "购物偏好", data => {
+  const { recordsError, libraryStatus, refreshRecords } = useAccountRecords([
+    accountRecord<{ groups: SavedGroup[] }>("saved-groups", "收藏分组", data => setSavedGroups(data.groups)),
+    accountRecord<Monitor[]>("monitors", "价格监控", setMonitors),
+    accountRecord<Purchase[]>("purchases", "购买记录", setPurchases),
+    accountRecord<Capture[]>("extension/captures", "采集", rows => setCaptures(rows.filter(item => item.status === "pending_confirmation"))),
+    accountRecord<Notification[]>("notifications", "提醒", setNotifications),
+    accountRecord<SavedReport[]>("reports", "报告", setReports),
+    accountRecord<SavedComparison[]>("comparisons", "对比清单", setComparisons),
+    accountRecord<{ profile: Partial<ShoppingProfile> }>("profile", "购物偏好", data => {
         if (data.profile) setProfile(current => ({ ...current, ...data.profile }));
       }),
-      load<NotificationPreference>("notification-preferences", "提醒设置", setNotificationPreference),
-      load<SavedItem[]>("saved", "收藏", setSavedItems),
-      load<Dashboard>("dashboard", "购物记录", setDashboard),
-      load<{ groups: SavedGroup[] }>("saved-groups", "收藏分组", data => setSavedGroups(data.groups)),
-      load<UserLLMConfig>("llm-config", "模型配置", setLlmConfig),
-    ]);
-    if (sequence === refreshSequence.current && owner === currentDraftOwner())
-      setRecordsError(failures.length && localStorage.getItem("valuesee-token") ? failures.join("、") + "暂未更新" : "");
-  };
-  useEffect(() => {
-    void refreshRecords();
-  }, []);
-  useEffect(() => {
-    if (loadedDraftOwner.current === draftOwner) return;
-    loadedDraftOwner.current = draftOwner;
-    setSavedItems([]); setSavedGroups([]); setNotifications([]); setLibraryStatus({});
-    setPreviewMessage(""); setDetailProduct(null);
-    const draft = readShoppingDraft(draftOwner);
-    skipDraftSave.current = true;
-    setGoal(draft?.goal || "想买一副适合 iPhone 的降噪耳机，预算 1800 元以内");
-    setBudget(draft?.budget ?? 1800);
-    setProducts(draft?.products || []);
-  }, [draftOwner]);
+    accountRecord<NotificationPreference>("notification-preferences", "提醒设置", setNotificationPreference),
+    accountRecord<SavedItem[]>("saved", "收藏", setSavedItems),
+    accountRecord<Dashboard>("dashboard", "购物记录", setDashboard),
+    accountRecord<UserLLMConfig>("llm-config", "模型配置", setLlmConfig),
+  ], session);
   useEffect(() => {
     if (skipDraftSave.current) {
       skipDraftSave.current = false;
@@ -548,10 +494,6 @@ export function App() {
     }
   }, [budget, draftOwner, goal, products]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => void refreshRecords(), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
   useEffect(() => {
     if (window.location.pathname !== "/") return;
     const params = new URLSearchParams(window.location.search);
@@ -1219,8 +1161,8 @@ export function App() {
       showProductEntry();
     }
   }
-  const libraryKey = view === "saved" ? "saved" : "notifications";
-  const libraryReady = libraryStatus[libraryKey] === "ready";
+  const libraryKeys = view === "saved" ? ["saved", "saved-groups"] : ["notifications"];
+  const libraryReady = libraryKeys.every(key => libraryStatus[key] === "ready");
   function loginForCurrentPage() {
     window.location.assign("/login?redirect=" + encodeURIComponent(window.location.pathname + window.location.search));
   }
@@ -1271,7 +1213,7 @@ export function App() {
           ))}
         </nav>
         <button className="profile-button" onClick={openAccount}>
-          {accountName}
+          {session.token ? accountName : "登录 / 注册"}
         </button>
       </header>
       <div className="app-nav-edge-control" onPointerDown={beginNavigationResize}>
@@ -1300,6 +1242,7 @@ export function App() {
           {error}
         </div>
       )}
+      {session.expired && <div className="records-warning" role="status">登录已过期，重新登录后即可查看账户记录。 <button onClick={loginForCurrentPage}>重新登录</button></div>}
       {recordsError && <div className="records-warning" role="status">{recordsError} <button onClick={() => void refreshRecords()}>重新加载</button></div>}
       <div id="primary-view" tabIndex={-1}></div>
       {(["monitors", "purchases", "saved", "profile", "history", "family", "settings", "security", "membership"] as View[]).includes(view) && (
@@ -1345,8 +1288,8 @@ export function App() {
       {(view === "saved" || view === "messages") && !libraryReady && <section className="service-page">
         <header className="service-heading"><h1>{view === "saved" ? "收藏与足迹" : "消息"}</h1></header>
         <div className="service-sheet" role="status">
-          {libraryStatus[libraryKey] === "login" ? <><p>登录后即可查看这个账户的记录。</p><button className="service-primary" onClick={loginForCurrentPage}>登录后继续</button></> :
-            libraryStatus[libraryKey] === "error" ? <><p>记录暂未加载成功。</p><button className="service-outline" onClick={() => void refreshRecords()}>重新读取</button></> : "正在读取账户记录…"}
+          {libraryKeys.some(key => libraryStatus[key] === "login") ? <><p>登录后即可查看这个账户的记录。</p><button className="service-primary" onClick={loginForCurrentPage}>登录后继续</button></> :
+            libraryKeys.some(key => libraryStatus[key] === "error") ? <><p>记录暂未加载成功。</p><button className="service-outline" onClick={() => void refreshRecords()}>重新读取</button></> : "正在读取账户记录…"}
         </div>
       </section>}
       {view === "saved" && libraryReady && <SavedPage key={draftOwner} items={savedItems} groups={savedGroups} onOpen={openProduct} onBrowse={() => setView("discover")} onDelete={deleteSaved} onCreateGroup={createSavedGroup} onBulk={bulkSaved} />}

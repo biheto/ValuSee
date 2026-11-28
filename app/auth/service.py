@@ -962,6 +962,10 @@ def issue_token(user_id: str, expires_seconds: int = 86_400, session_id: str | N
     return f"{header}.{payload}.{signature}"
 
 
+class SessionStoreUnavailable(RuntimeError):
+    pass
+
+
 def verify_token(token: str) -> str:
     try:
         header, payload, signature = token.split(".")
@@ -971,11 +975,19 @@ def verify_token(token: str) -> str:
         body = json.loads(_unb64(payload))
         if int(body["exp"]) < int(time.time()):
             raise ValueError("expired")
-        if not body.get("sid") or not auth_store.validate_session(str(body["sid"]), token):
-            raise ValueError("revoked session")
-        return str(body["sub"])
-    except Exception as exc:
+        session_id, subject = body["sid"], body["sub"]
+        if not isinstance(session_id, str) or not session_id or not isinstance(subject, str) or not subject:
+            raise ValueError("invalid session claims")
+    except (ValueError, KeyError, TypeError, OverflowError) as exc:
         raise ValueError("登录状态无效或已过期") from exc
+
+    try:
+        active = auth_store.validate_session(session_id, token)
+    except Exception as exc:
+        raise SessionStoreUnavailable("账户服务暂时不可用，请稍后重试") from exc
+    if not active:
+        raise ValueError("登录状态无效或已过期")
+    return subject
 
 
 def bearer_subject(authorization: str | None, *, allow_local: bool = True) -> str:
