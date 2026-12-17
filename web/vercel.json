@@ -6,6 +6,12 @@
   "outputDirectory": "dist",
   "rewrites": [
     { "source": "/api/:path*", "destination": "https://valuesee-api.vercel.app/api/:path*" },
+    { "source": "/robots.txt", "destination": "https://valuesee-api.vercel.app/robots.txt" },
+    { "source": "/sitemap.xml", "destination": "https://valuesee-api.vercel.app/sitemap.xml" },
+    { "source": "/llms.txt", "destination": "https://valuesee-api.vercel.app/llms.txt" },
+    { "source": "/llms-full.txt", "destination": "https://valuesee-api.vercel.app/llms-full.txt" },
+    { "source": "/content/:id.md", "destination": "https://valuesee-api.vercel.app/content/:id.md" },
+    { "source": "/share/:token.md", "destination": "https://valuesee-api.vercel.app/share/:token.md" },
     { "source": "/admin/:path*", "destination": "/index.html" },
     { "source": "/login/:path*", "destination": "/index.html" },
     { "source": "/register/:path*", "destination": "/index.html" },

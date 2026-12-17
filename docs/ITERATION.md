@@ -46,3 +46,29 @@ docker stop valuesee-iteration-pg valuesee-iteration-mq
 - 浏览器 CI 固定 Ubuntu 24.04，避免 `ubuntu-latest` 升级至当前 Playwright 未支持的系统版本。
 
 Outbox 等表为增量创建，旧监控目标进行回填，不删除历史业务数据。上线仍应先备份数据库、在预发布环境验证，并观察未处理事件和通知投递积压。默认不跨用户共享私有优惠；本轮没有开放匿名价格发布或新增自动下单能力。真实模型效果和真实电商页面采集覆盖率不由这些离线测试代替。
+
+---
+
+# GEO（生成式引擎优化）全链路迭代 — 2026-12-17
+
+## 已实现
+
+1. **站点侧 GEO 基础设施（`app/geo/site.py`、`app/main.py`、`web/public/`、`web/vercel.json`）**：
+   - `/robots.txt` 区分实时 AI 检索爬虫（`OAI-SearchBot`、`ChatGPT-User`、`PerplexityBot`、`Claude-SearchBot`、`Bytespider`、`Baiduspider` 等）与训练爬虫（`GPTBot`、`ClaudeBot`、`Google-Extended`、`CCBot`，默认禁止并由 `VALUSee_GEO_ALLOW_TRAINING_BOTS` 控制），隔离 `/admin`、`/api/`、`/login`、`/register`、`/metrics`、`/share/`。
+   - 动态 `/llms.txt` 与 `/llms-full.txt`（遵循 `llmstxt.org` 规范，自动聚合核心事实、已发布选购指南、标准商品/SKU 目录与内置购物知识包，草稿严格隔离）。
+   - 动态 `/sitemap.xml`（仅收录公开页与已发布 `/content/{id}`）及可选 IndexNow 校验（`/{key}.txt`）与管理员实时推送接口。
+   - **Markdown for Agents**：`/`、`/content/{id}`、`/share/{token}` 支持 `Accept: text/markdown` 质量权重协商与 `/content/{id}.md`、`/share/{token}.md` 镜像直出，返回 `Vary: Accept`、`X-Content-Format` 与 `X-Markdown-Tokens`。
+   - **服务端 SSR 语义快照 + XSS 安全 JSON-LD 图谱**：首屏输出 `Organization`、`WebSite`、`WebApplication`、`FAQPage`、`Article`、`BreadcrumbList`、`ItemList`/`Product`/`Offer`/`MerchantReturnPolicy` 与语义 HTML；公开分享页强制输出 `noindex, nofollow` 防隐私泄漏。
+2. **AI 爬虫与搜索引流遥测（`app/core/infrastructure.py`）**：新增无 PII Prometheus 指标 `valuesee_ai_crawler_requests_total` 与 `valuesee_ai_referral_requests_total`，支持在管理端查看 AI 爬虫与 ChatGPT/Perplexity/豆包/DeepSeek/Kimi 引流统计。
+3. **Princeton GEO 6 维可引用度审计器（`app/geo/auditor.py`）**：针对站内内容（草稿与已发布均支持）及公网 HTTPS 页面（SSRF 严格校验），按首段结论、量化统计密度、权威引用归因、结构化可提取性、实体/SKU 精度与去营销化、时效性与爬虫可达性 6 个维度打分，检测营销夸大/关键词堆砌/缺来源/薄内容/空壳 CSR 反模式并输出优先修复建议。
+4. **多引擎 GEO 可见度与信源缺口监测（`app/geo/store.py`、`app/geo/visibility.py`）**：持久化 `geo_prompt_target`、`geo_probe_run`、`geo_content_audit`（兼容 SQLite/PostgreSQL），计算位置加权词数占比（**PAWC**）、提及率、引用占比、情感、竞品声量（**SOV**）与第三方信源缺口（**Source Gaps**）；未配置外部搜索/模型密钥时显式标记 `not_configured`，绝不伪造探测结果。
+5. **导购引用诊断与管理端 GEO 控制台（`app/shopping/copilot.py`、`web/src/AdminGeoPanel.tsx`、`web/src/AdminConsole.tsx`）**：导购接口返回 `citation_metrics`，管理端新增独立「GEO 优化」标签页。
+6. **测试隔离修复**：`app/shopping/web_search.py` 与 `scripts/verify_iteration.py` 统一尊重 `APP_ENV_FILE`，避免离线验收读取开发者本机搜索密钥。
+
+## 验收记录（2026-12-17）
+
+- 完整后端验收（`scripts/verify_iteration.py -q`）：**228 项通过、3 项条件跳过**（含新增 `tests/test_geo_optimization.py` 8 组全链路用例）。
+- 代码正确性检查（`ruff check app tests --select E9,F63,F7,F82`）：通过。
+- 前端生产构建（`tsc -b && vite build`）：通过。
+- Playwright 浏览器端到端验证（`e2e/geo-console.spec.ts`、`e2e/admin-login.spec.ts` 及消费者回归）：通过。
+- 详细市场调研与架构见 `docs/GEO_MARKET_RESEARCH_AND_ARCHITECTURE.md`。

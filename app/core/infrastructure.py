@@ -75,6 +75,8 @@ class HttpMetrics:
         self._requests: dict[tuple[str, str, int], int] = defaultdict(int)
         self._duration: dict[tuple[str, str], tuple[int, float]] = {}
         self._buckets: dict[tuple[str, str, float], int] = defaultdict(int)
+        self._ai_crawlers: dict[tuple[str, str, str], int] = defaultdict(int)
+        self._ai_referrals: dict[tuple[str, str], int] = defaultdict(int)
 
     def observe(self, method: str, route: str, status: int, duration_seconds: float) -> None:
         route = route if route.startswith("/") else "unmatched"
@@ -85,6 +87,48 @@ class HttpMetrics:
             for bucket in self.BUCKETS:
                 if duration_seconds <= bucket:
                     self._buckets[(method, route, bucket)] += 1
+
+    def observe_ai_traffic(
+        self,
+        crawler: tuple[str, str] | None,
+        referral_engine: str | None,
+        route: str,
+    ) -> None:
+        normalized_route = route if route.startswith("/") else "unmatched"
+        if not crawler and not referral_engine:
+            return
+        with self._lock:
+            if crawler:
+                bot_name, bot_type = crawler
+                self._ai_crawlers[(bot_name, bot_type, normalized_route)] += 1
+            if referral_engine:
+                self._ai_referrals[(referral_engine, normalized_route)] += 1
+
+    def ai_telemetry_summary(self) -> dict[str, Any]:
+        with self._lock:
+            crawler_totals: dict[str, dict[str, Any]] = {}
+            total_crawler_hits = 0
+            for (bot, bot_type, route), count in self._ai_crawlers.items():
+                total_crawler_hits += count
+                entry = crawler_totals.setdefault(bot, {"bot": bot, "bot_type": bot_type, "hits": 0, "routes": {}})
+                entry["hits"] += count
+                entry["routes"][route] = entry["routes"].get(route, 0) + count
+
+            referral_totals: dict[str, int] = defaultdict(int)
+            total_referral_hits = 0
+            for (engine, _route), count in self._ai_referrals.items():
+                referral_totals[engine] += count
+                total_referral_hits += count
+
+            return {
+                "crawler_hits_total": total_crawler_hits,
+                "referral_hits_total": total_referral_hits,
+                "crawlers": sorted(crawler_totals.values(), key=lambda item: (-int(item["hits"]), str(item["bot"]))),
+                "referrals": [
+                    {"engine": engine, "hits": hits}
+                    for engine, hits in sorted(referral_totals.items(), key=lambda pair: (-pair[1], pair[0]))
+                ],
+            }
 
     def prometheus(self) -> str:
         lines = ["# HELP valuesee_http_requests_total HTTP requests by route and status", "# TYPE valuesee_http_requests_total counter"]
@@ -100,6 +144,12 @@ class HttpMetrics:
                 lines.append(f'valuesee_http_request_duration_seconds_bucket{{{labels},le="+Inf"}} {count}')
                 lines.append(f"valuesee_http_request_duration_seconds_sum{{{labels}}} {total:.6f}")
                 lines.append(f"valuesee_http_request_duration_seconds_count{{{labels}}} {count}")
+            lines.extend(["# HELP valuesee_ai_crawler_requests_total AI crawler requests by bot and route", "# TYPE valuesee_ai_crawler_requests_total counter"])
+            for (bot, bot_type, route), value in sorted(self._ai_crawlers.items()):
+                lines.append(f'valuesee_ai_crawler_requests_total{{bot="{bot}",bot_type="{bot_type}",route="{route}"}} {value}')
+            lines.extend(["# HELP valuesee_ai_referral_requests_total AI answer-engine referrals by engine and route", "# TYPE valuesee_ai_referral_requests_total counter"])
+            for (engine, route), value in sorted(self._ai_referrals.items()):
+                lines.append(f'valuesee_ai_referral_requests_total{{engine="{engine}",route="{route}"}} {value}')
         return "\n".join(lines) + "\n"
 
 

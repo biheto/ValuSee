@@ -84,6 +84,7 @@ class ShoppingCopilotChatResponse(BaseModel):
     citations: list[ShoppingCopilotCitation] = Field(default_factory=list)
     rag_results: list[dict[str, Any]] = Field(default_factory=list)
     sources: list[dict[str, Any]] = Field(default_factory=list)
+    citation_metrics: dict[str, Any] = Field(default_factory=dict)
     message: str = ""
 
 

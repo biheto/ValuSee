@@ -7,7 +7,7 @@
 
   把商品链接、截图或购买需求交给 AI，分清是不是同款，算清真实到手价，判断适不适合你，并持续跟进降价、保价和售后期限。
 
-  [在线体验](https://valusee.com) · [功能记录](docs/VALUSee_IMPLEMENTATION_LOG.md) · [可靠性迭代与验收](docs/ITERATION.md) · [生产部署](docs/VALUSee_PRODUCTION_RELEASE.md) · [浏览器扩展](extension/README.md)
+  [在线体验](https://valusee.com) · [功能记录](docs/VALUSee_IMPLEMENTATION_LOG.md) · [GEO 调研与架构](docs/GEO_MARKET_RESEARCH_AND_ARCHITECTURE.md) · [可靠性迭代与验收](docs/ITERATION.md) · [生产部署](docs/VALUSee_PRODUCTION_RELEASE.md) · [浏览器扩展](extension/README.md)
 
   [![License: MIT](https://img.shields.io/badge/License-MIT-2f7d6d.svg)](LICENSE)
   [![Python](https://img.shields.io/badge/Python-3.11+-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
@@ -137,7 +137,8 @@ ValuSee 保留每项优惠条件并展示完整算式：
 | 消息中心 | 按价格、售后和系统分类，批量处理选中的消息，从客服通知打开对应工单 |
 | 家庭与账户 | 个人资料、设备档案、家庭协作、会话安全、MFA、数据导出与账号删除 |
 | 用户 LLM | 智能对比必须使用用户自己的 OpenAI 兼容文本/视觉服务；密钥加密保存，不回退到平台 Key |
-| 管理后台 | 用户与商品治理、标准商品/SKU、内容、来源状态、Prompt、Trace、成本、Benchmark 和监控任务 |
+| 管理后台 | 用户与商品治理、标准商品/SKU、内容、来源状态、Prompt、Trace、成本、Benchmark、监控任务与 GEO 优化监测 |
+| GEO 生成式引擎优化 | `/robots.txt` AI 爬虫分级、`/llms.txt` 与 `/llms-full.txt`、动态 `sitemap.xml`、`Accept: text/markdown` 及 `.md` 镜像、服务端 SSR + JSON-LD 图谱、6 维内容可引用度体检与多引擎 PAWC/SOV/信源缺口监测 |
 | Web / PWA | 响应式消费者界面、移动端底部导航、可安装 PWA、公开离线壳与错误恢复 |
 
 ## 浏览器扩展
@@ -482,7 +483,8 @@ Whole-platform search, affiliate links, and consistently fresh personalized pric
 | Purchases | Orders, invoices, attachments, protection, return, warranty, consumables, and renewal deadlines |
 | Messages | Price, after-sales, and system notifications with categories, read state, and destination links |
 | Account and family | Profile, devices, family collaboration, sessions, MFA, export, and account deletion |
-| Administration | Users, catalog/SKU governance, content, providers, prompts, traces, cost, benchmarks, and operations |
+| Administration | Users, catalog/SKU governance, content, providers, prompts, traces, cost, benchmarks, GEO optimization/visibility, and operations |
+| GEO (AI Search Readiness) | Granular AI-bot `/robots.txt`, dynamic `/llms.txt` & `/llms-full.txt`, `/sitemap.xml`, Markdown for Agents (`Accept: text/markdown` + `.md` mirrors), SSR semantic HTML + Schema.org JSON-LD, 6-dimension Princeton GEO auditor, and PAWC/SOV/source-gap visibility monitoring |
 
 ## Tech Stack
 

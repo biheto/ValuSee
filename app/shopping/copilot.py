@@ -105,6 +105,7 @@ def run_copilot_chat(
             user_config=user_llm_config,
         )
     answer = _sanitize_answer(str(answer_result.get("text") or fallback), citations)
+    citation_metrics = _compute_citation_metrics(answer, citations)
     model_status = "ok" if answer_result.get("answer_source") == "llm" else (
         "not_configured" if not _usable_user_llm(user_llm_config) else "fallback"
     )
@@ -131,6 +132,7 @@ def run_copilot_chat(
         "citations": citations,
         "rag_results": rag_results,
         "sources": sources,
+        "citation_metrics": citation_metrics,
         "message": commerce_message,
     }
 
@@ -289,6 +291,33 @@ def _sanitize_answer(answer: str, citations: list[dict[str, object]]) -> str:
     if citations and not re.search(r"\[(\d+)\]", cleaned):
         cleaned += "\n\n参考来源：" + " ".join(f"[{item['id']}]" for item in citations[:3])
     return cleaned
+
+
+def _compute_citation_metrics(answer: str, citations: list[dict[str, object]]) -> dict[str, object]:
+    cited_ids = {int(match) for match in re.findall(r"\[(\d+)\]", answer)}
+    valid_ids = {int(item["id"]) for item in citations if isinstance(item.get("id"), int)}
+    used_ids = sorted(cited_ids & valid_ids)
+    domains: dict[str, int] = {}
+    dated_count = 0
+    for item in citations:
+        domain = str(item.get("domain") or "").strip().lower()
+        if domain:
+            domains[domain] = domains.get(domain, 0) + 1
+        if str(item.get("published_at") or "").strip():
+            dated_count += 1
+    total = len(citations)
+    return {
+        "total_citations": total,
+        "used_citation_count": len(used_ids),
+        "used_citation_ids": used_ids,
+        "citation_utilization_ratio": round(len(used_ids) / total, 4) if total else 0.0,
+        "unique_domain_count": len(domains),
+        "dated_citation_count": dated_count,
+        "top_domains": [
+            {"domain": domain, "count": count}
+            for domain, count in sorted(domains.items(), key=lambda pair: (-pair[1], pair[0]))[:8]
+        ],
+    }
 
 
 def _usable_user_llm(config: dict[str, Any]) -> bool:

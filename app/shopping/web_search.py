@@ -97,7 +97,8 @@ def _env_value(name: str) -> str:
     process_value = os.getenv(name, "")
     if process_value:
         return process_value
-    env_path = Path(__file__).resolve().parents[2] / ".env"
+    override = os.getenv("APP_ENV_FILE", "").strip()
+    env_path = Path(override) if override else Path(__file__).resolve().parents[2] / ".env"
     if not env_path.exists():
         return ""
     for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():

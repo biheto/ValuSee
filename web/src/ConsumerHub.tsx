@@ -41,6 +41,13 @@ export type CopilotChatResponse = CommerceSearchResponse & {
   model?: string | null;
   citations: CopilotCitation[];
   rag_results: Array<{ chunk_id?: string; path?: string; content?: string; score?: number }>;
+  citation_metrics?: {
+    total_citations?: number;
+    used_citation_count?: number;
+    citation_utilization_ratio?: number;
+    unique_domain_count?: number;
+    dated_citation_count?: number;
+  };
 };
 
 

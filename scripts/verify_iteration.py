@@ -16,6 +16,7 @@ def main():
         os.environ["VALUSee_DATA_DIR"] = directory
         for key in ("DATABASE_URL", "VALUSee_SQLITE_PATH", "RABBITMQ_URL",
                     "REDIS_URL", "RESEND_API_KEY", "RESEND_FROM", "VALUSee_EMAIL_TRANSPORT", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+                    "TAVILY_API_KEY", "BOCHA_API_KEY", "SERPER_API_KEY", "VALUSee_INDEXNOW_KEY", "VALUSee_GEO_ALLOW_TRAINING_BOTS",
                     "VALUSee_NOTIFICATION_WEBHOOK_URL", "SMTP_HOST", "VALUSee_SMTP_HOST"):
             os.environ.pop(key, None)
         os.environ["DEV_AGENT_RAG_STORE"] = "sqlite"

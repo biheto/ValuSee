@@ -65,9 +65,13 @@ from app.providers.mcp_provider import mcp_provider
 from app.schemas.project import ProjectAnalyzeRequest, ProjectAnalyzeResponse
 from app.core.config import settings
 from app.core.cron_security import verify_cron_signature
-from app.core.infrastructure import publish_monitor_event
+from app.core.infrastructure import http_metrics, publish_monitor_event
 from app.core.object_storage import delete_stored_object, persist_upload, read_stored_object
 from app.core.paths import runtime_data_dir
+from app.geo.auditor import audit_content_item, audit_public_url
+from app.geo.site import site_geo_readiness, submit_indexnow_urls
+from app.geo.store import geo_store
+from app.geo.visibility import run_visibility_probe
 from app.shopping.worker import run_once as run_monitor_cycle
 from app.schemas.shopping import (
     PriceMonitorCheckRequest,
@@ -1855,6 +1859,174 @@ def admin_delete_content(content_id: str, authorization: str | None = Header(def
     if not shopping_store.delete_content(content_id):
         raise HTTPException(status_code=404, detail="Content not found")
     return {"deleted": True, "content_id": content_id}
+
+
+@router.get("/admin/geo/overview", tags=["Admin GEO"])
+def admin_geo_overview(authorization: str | None = Header(default=None)) -> dict[str, object]:
+    _require_admin(authorization)
+    all_content = shopping_store.list_content(status="all", limit=200)
+    published = [item for item in all_content if item.get("status") == "published"]
+    products = commerce_catalog.list_products(limit=200)
+    readiness = site_geo_readiness(published, products, http_metrics.ai_telemetry_summary())
+    audits = geo_store.list_audits(limit=50)
+    targets = geo_store.list_targets(limit=100)
+    runs = geo_store.list_probe_runs(limit=30)
+    avg_content_score = round(sum(int(a["overall_score"]) for a in audits) / len(audits), 1) if audits else 0.0
+    avg_visibility = round(sum(float(r["overall_visibility"]) for r in runs) / len(runs), 1) if runs else 0.0
+    return {
+        "site": readiness,
+        "summary": {
+            "readiness_score": readiness["readiness_score"],
+            "avg_content_geo_score": avg_content_score,
+            "avg_visibility_score": avg_visibility,
+            "target_count": len(targets),
+            "probe_run_count": len(runs),
+            "audit_count": len(audits),
+            "total_content_count": len(all_content),
+            "published_content_count": len(published),
+        },
+        "content_items": [
+            {
+                "content_id": item["content_id"],
+                "title": item["title"],
+                "category": item["category"],
+                "status": item["status"],
+                "source_url": item.get("source_url") or "",
+                "updated_at": item.get("updated_at") or "",
+            }
+            for item in all_content[:50]
+        ],
+        "audits": audits,
+        "targets": targets,
+        "runs": runs,
+    }
+
+
+@router.get("/admin/geo/audits", tags=["Admin GEO"])
+def admin_geo_audits(
+    target_type: str | None = None,
+    limit: int = 50,
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    _require_admin(authorization)
+    return {"audits": geo_store.list_audits(target_type=target_type, limit=limit)}
+
+
+@router.post("/admin/geo/audit/content/{content_id}", tags=["Admin GEO"])
+def admin_geo_audit_content(content_id: str, authorization: str | None = Header(default=None)) -> dict[str, object]:
+    actor_id = _require_admin(authorization)
+    item = shopping_store.get_content(content_id, public_only=False)
+    if not item:
+        raise HTTPException(status_code=404, detail="Content not found")
+    audit = audit_content_item(item)
+    saved = geo_store.save_audit(audit)
+    shopping_store.record_admin_audit(actor_id, "geo.audit.content", "content", content_id, {"score": audit["overall_score"], "grade": audit["grade"]})
+    return {"audit": {**audit, "audit_id": saved["audit_id"]}}
+
+
+@router.post("/admin/geo/audit/content-all", tags=["Admin GEO"])
+def admin_geo_audit_all_content(authorization: str | None = Header(default=None)) -> dict[str, object]:
+    actor_id = _require_admin(authorization)
+    items = shopping_store.list_content(status="all", limit=100)
+    results: list[dict[str, object]] = []
+    for item in items:
+        audit = audit_content_item(item)
+        saved = geo_store.save_audit(audit)
+        results.append({**audit, "audit_id": saved["audit_id"]})
+    avg_score = round(sum(int(item["overall_score"]) for item in results) / len(results), 1) if results else 0.0
+    shopping_store.record_admin_audit(actor_id, "geo.audit.content_all", "geo", "all", {"count": len(results), "avg_score": avg_score})
+    return {"count": len(results), "avg_score": avg_score, "audits": results}
+
+
+@router.post("/admin/geo/audit/url", tags=["Admin GEO"])
+def admin_geo_audit_url(payload: dict[str, object], authorization: str | None = Header(default=None)) -> dict[str, object]:
+    actor_id = _require_admin(authorization)
+    url = str(payload.get("url") or "").strip()
+    if not url:
+        raise HTTPException(status_code=422, detail="url is required")
+    try:
+        audit = audit_public_url(url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    saved = geo_store.save_audit(audit)
+    shopping_store.record_admin_audit(actor_id, "geo.audit.url", "url", url[:200], {"score": audit["overall_score"], "grade": audit["grade"]})
+    return {"audit": {**audit, "audit_id": saved["audit_id"]}}
+
+
+@router.get("/admin/geo/targets", tags=["Admin GEO"])
+def admin_geo_targets(authorization: str | None = Header(default=None)) -> dict[str, object]:
+    _require_admin(authorization)
+    return {"targets": geo_store.list_targets(limit=200)}
+
+
+@router.post("/admin/geo/targets", tags=["Admin GEO"])
+def admin_geo_save_target(payload: dict[str, object], authorization: str | None = Header(default=None)) -> dict[str, object]:
+    actor_id = _require_admin(authorization)
+    try:
+        target = geo_store.save_target(payload, str(payload.get("target_id") or "") or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    shopping_store.record_admin_audit(actor_id, "geo.target.save", "geo_target", target["target_id"], {"prompt": target["prompt"][:120]})
+    return {"target": target}
+
+
+@router.delete("/admin/geo/targets/{target_id}", tags=["Admin GEO"])
+def admin_geo_delete_target(target_id: str, authorization: str | None = Header(default=None)) -> dict[str, object]:
+    actor_id = _require_admin(authorization)
+    if not geo_store.delete_target(target_id):
+        raise HTTPException(status_code=404, detail="GEO target not found")
+    shopping_store.record_admin_audit(actor_id, "geo.target.delete", "geo_target", target_id, {})
+    return {"deleted": True, "target_id": target_id}
+
+
+@router.post("/admin/geo/targets/{target_id}/probe", tags=["Admin GEO"])
+def admin_geo_probe_target(target_id: str, authorization: str | None = Header(default=None)) -> dict[str, object]:
+    actor_id = _require_admin(authorization)
+    target = geo_store.get_target(target_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="GEO target not found")
+    published = shopping_store.list_content(status="published", limit=200)
+    products = commerce_catalog.list_products(limit=200)
+    probe = run_visibility_probe(target, published_content=published, catalog_products=products)
+    saved = geo_store.save_probe_run(probe)
+    shopping_store.record_admin_audit(actor_id, "geo.probe.run", "geo_target", target_id, {"run_id": saved["run_id"], "visibility": saved["overall_visibility"]})
+    return {"run": saved}
+
+
+@router.post("/admin/geo/probe", tags=["Admin GEO"])
+def admin_geo_adhoc_probe(payload: dict[str, object], authorization: str | None = Header(default=None)) -> dict[str, object]:
+    actor_id = _require_admin(authorization)
+    prompt = str(payload.get("prompt") or "").strip()
+    if len(prompt) < 2:
+        raise HTTPException(status_code=422, detail="prompt must be at least 2 characters")
+    published = shopping_store.list_content(status="published", limit=200)
+    products = commerce_catalog.list_products(limit=200)
+    probe = run_visibility_probe(payload, published_content=published, catalog_products=products)
+    saved = geo_store.save_probe_run(probe)
+    shopping_store.record_admin_audit(actor_id, "geo.probe.adhoc", "geo_probe", saved["run_id"], {"visibility": saved["overall_visibility"]})
+    return {"run": saved}
+
+
+@router.get("/admin/geo/runs", tags=["Admin GEO"])
+def admin_geo_runs(
+    target_id: str | None = None,
+    limit: int = 50,
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    _require_admin(authorization)
+    return {"runs": geo_store.list_probe_runs(target_id=target_id, limit=limit)}
+
+
+@router.post("/admin/geo/indexnow/ping", tags=["Admin GEO"])
+def admin_geo_indexnow_ping(payload: dict[str, object], authorization: str | None = Header(default=None)) -> dict[str, object]:
+    actor_id = _require_admin(authorization)
+    urls = payload.get("urls")
+    if not isinstance(urls, list) or not urls:
+        published = shopping_store.list_content(status="published", limit=50)
+        urls = ["/", "/llms.txt", *[f"/content/{item['content_id']}" for item in published]]
+    result = submit_indexnow_urls([str(item) for item in urls])
+    shopping_store.record_admin_audit(actor_id, "geo.indexnow.ping", "geo", "indexnow", {"status": result.get("status"), "submitted": result.get("submitted", 0)})
+    return result
 
 
 @router.get("/shopping/feedback", tags=["Shopping Feedback"])
