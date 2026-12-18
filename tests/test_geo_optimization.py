@@ -46,9 +46,11 @@ def test_robots_txt_separates_ai_search_and_training_bots(monkeypatch: pytest.Mo
     assert "User-agent: Bytespider" in body
     assert "User-agent: GPTBot\nDisallow: /" in body
     assert "User-agent: ClaudeBot\nDisallow: /" in body
-    assert "Disallow: /admin" in body
     assert "Disallow: /api/" in body
+    assert "Disallow: /admin" not in body
+    assert "Disallow: /metrics" not in body
     assert "Sitemap: https://valusee.com/sitemap.xml" in body
+    assert "s-maxage=" in response.headers["cache-control"]
 
     allowed_training = render_robots_txt("https://valusee.com", allow_training_bots=True)
     assert "User-agent: GPTBot\nAllow: /" in allowed_training
@@ -513,14 +515,18 @@ def test_latest_release_endpoint_and_health_expose_update_metadata() -> None:
     health = client.get("/health")
     assert health.status_code == 200
     health_data = health.json()
-    assert health_data["version"] == "0.2.0"
-    assert health_data["release"] == "2026.12.18"
+    assert health_data["version"] == "0.2.1"
+    assert health_data["release"] == "2026.12.18-r2"
 
     release = client.get("/api/v1/release/latest")
     assert release.status_code == 200
     assert "no-cache" in release.headers.get("cache-control", "")
+    assert release.headers.get("x-robots-tag") == "noindex, nofollow"
     body = release.json()
-    assert body["version"] == "2026.12.18"
-    assert "GEO" in body["title"]
+    assert body["version"] == "2026.12.18-r2"
+    assert body["links"] == []
     assert len(body["highlights"]) >= 4
+    combined = body["title"] + body["summary"] + " ".join(body["highlights"])
+    for tech_jargon in ("llms.txt", "sitemap.xml", "JSON-LD", "PAWC", "SOV", "Princeton", "robots.txt"):
+        assert tech_jargon not in combined
 

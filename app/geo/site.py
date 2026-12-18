@@ -43,11 +43,9 @@ AI_TRAINING_BOTS: tuple[str, ...] = (
 )
 
 PRIVATE_DISALLOW_PATHS: tuple[str, ...] = (
-    "/admin",
     "/api/",
     "/login",
     "/register",
-    "/metrics",
     "/share/",
 )
 
@@ -65,8 +63,8 @@ CORE_FAQ_ITEMS: tuple[dict[str, str], ...] = (
         "answer": "ValuSee 坚持真实数据边界，不虚构商品、价格、评论或优惠资格。无正式平台授权时仅解析用户主动提交的公开商品链接、浏览器扩展采集的当前可见页面、截图 OCR/视觉识别结果或用户手动确认字段；所有结论可回溯来源。",
     },
     {
-        "question": "ValuSee 如何面向 AI 搜索引擎与智能体提供结构化信息？",
-        "answer": "ValuSee 公开提供 /robots.txt（区分检索爬虫与训练爬虫）、/llms.txt 与 /llms-full.txt 索引、/sitemap.xml、服务端 JSON-LD 结构化图谱（Organization/WebApplication/Article/FAQPage/Product）以及支持 Accept: text/markdown 的干净 Markdown 镜像。",
+        "question": "下单后 ValuSee 还能帮我做什么？",
+        "answer": "下单后可以在「订单与售后」记录实付金额、购买凭证与发票，集中管理保价期限、7 天无理由退货期限、保修期及耗材更换周期；尚未购买的商品也可在「省钱中心」设置目标价提醒。",
     },
 )
 
@@ -684,7 +682,6 @@ def render_home_html(
         '<article data-geo-ssr="home">'
         "<h1>ValuSee 见值 — 买之前，先看清价值</h1>"
         "<p>ValuSee 是一款开源 AI 购物决策与省钱助手：识别真假同款 SKU、算清包含券/满减/补贴/运费的真实到手价、分析有来源评论与售后风险，并持续管理目标价监控、保价、退货和保修期限。</p>"
-        f'<p>AI 索引：<a href="/llms.txt">llms.txt</a> · <a href="/llms-full.txt">llms-full.txt</a> · <a href="/sitemap.xml">sitemap.xml</a></p>'
         + (f"<section><h2>最新选购指南</h2><ul>{guide_links}</ul></section>" if guide_links else "")
         + (f"<section><h2>标准商品参考库</h2><ul>{catalog_items}</ul></section>" if catalog_items else "")
         + f"<section><h2>常见问题</h2><dl>{faq_html}</dl></section>"

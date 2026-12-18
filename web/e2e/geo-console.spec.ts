@@ -45,11 +45,13 @@ test('storefront shows release update notification, expands highlights, and pers
   await page.goto('/');
   const notice = page.getByLabel('版本更新通知');
   await expect(notice).toBeVisible();
-  await expect(notice).toContainText('2026.12.18');
+  await expect(notice).toContainText('导购与分享体验升级');
 
   await notice.getByRole('button', { name: '更新详情' }).click();
-  await expect(notice).toContainText('AI 搜索与智能体直读');
-  await expect(notice).toContainText('管理端新增「GEO 优化」工作台');
+  await expect(notice).toContainText('小值导购回答补充了更清晰的来源核验信息');
+  await expect(notice).not.toContainText('llms.txt');
+  await expect(notice).not.toContainText('sitemap.xml');
+  await expect(notice).not.toContainText('JSON-LD');
 
   await notice.getByRole('button', { name: '关闭更新通知' }).click();
   await expect(notice).toHaveCount(0);

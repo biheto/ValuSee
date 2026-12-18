@@ -1,4 +1,4 @@
-const CACHE_NAME = 'valuesee-shell-v4';
+const CACHE_NAME = 'valuesee-shell-v5';
 const SHELL = ['/', '/manifest.webmanifest', '/brand/mark.svg', '/brand/icon-192.png', '/brand/icon-512.png'];
 
 self.addEventListener('install', (event) => {

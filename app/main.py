@@ -64,11 +64,19 @@ async def protect_api(request: Request, call_next):
     supplied_request_id = request.headers.get("x-request-id", "")
     request_id = supplied_request_id if re.fullmatch(r"[A-Za-z0-9._-]{8,64}", supplied_request_id) else uuid4().hex
     try:
-        if request.url.path.startswith("/api/"):
+        path = request.url.path
+        is_public_geo = path in {"/robots.txt", "/sitemap.xml", "/llms.txt", "/llms-full.txt"} or path.startswith(("/content/", "/share/"))
+        if path.startswith("/api/") or is_public_geo:
             # Uvicorn normalizes request.client only for explicitly trusted proxies.
             client_ip = request.client.host if request.client else "unknown"
-            limit = 20 if request.url.path.startswith("/api/v1/auth/") else 120
-            if not rate_limiter.allow(f"{client_ip}:{request.url.path}", limit=limit):
+            if path.startswith("/api/v1/auth/"):
+                limit = 20
+            elif is_public_geo:
+                limit = 60
+            else:
+                limit = 120
+            bucket_key = f"{client_ip}:geo" if is_public_geo else f"{client_ip}:{path}"
+            if not rate_limiter.allow(bucket_key, limit=limit):
                 response = JSONResponse({"detail": "请求过于频繁，请稍后重试"}, status_code=429)
             else:
                 response = await call_next(request)
@@ -80,6 +88,8 @@ async def protect_api(request: Request, call_next):
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'"
+        if path.startswith(("/api/", "/admin", "/login", "/register", "/metrics")):
+            response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
         response.headers["X-Request-ID"] = request_id
         return response
     finally:
@@ -154,7 +164,7 @@ def _markdown_response(body: str, *, canonical_path: str = "", status_code: int 
         "Vary": "Accept",
         "X-Content-Format": "markdown-for-agents",
         "X-Markdown-Tokens": str(estimate_markdown_tokens(body)),
-        "Cache-Control": "public, max-age=300",
+        "Cache-Control": "public, max-age=300, s-maxage=600, stale-while-revalidate=1200",
     }
     if canonical_path:
         origin = public_base_url()
@@ -167,7 +177,7 @@ def robots_txt() -> PlainTextResponse:
     return PlainTextResponse(
         render_robots_txt(),
         media_type="text/plain; charset=utf-8",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400"},
     )
 
 
@@ -177,7 +187,7 @@ def sitemap_xml() -> PlainTextResponse:
     return PlainTextResponse(
         render_sitemap_xml(published),
         media_type="application/xml; charset=utf-8",
-        headers={"Cache-Control": "public, max-age=600"},
+        headers={"Cache-Control": "public, max-age=300, s-maxage=600, stale-while-revalidate=1200"},
     )
 
 
