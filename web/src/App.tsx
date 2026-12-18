@@ -11,6 +11,7 @@ import { ShoppingCopilotPage } from "./ShoppingCopilot";
 import { MarkdownContent } from "./MarkdownContent";
 import { date, money, request, RequestFailure } from "./shoppingClient";
 import { PurchaseCenter, SavingsCenter, type Monitor, type Purchase } from "./ShoppingCenters";
+import { UpdateNoticeBanner } from "./UpdateNoticeBanner";
 import { apiUrl } from "./runtime";
 
 type Product = ConsumerProduct;
@@ -1244,6 +1245,7 @@ function ShoppingApp({ session }: { session: ReturnType<typeof useShoppingSessio
       )}
       {session.expired && <div className="records-warning" role="status">登录已过期，重新登录后即可查看账户记录。 <button onClick={loginForCurrentPage}>重新登录</button></div>}
       {recordsError && <div className="records-warning" role="status">{recordsError} <button onClick={() => void refreshRecords()}>重新加载</button></div>}
+      <UpdateNoticeBanner variant="storefront" />
       <div id="primary-view" tabIndex={-1}></div>
       {(["monitors", "purchases", "saved", "profile", "history", "family", "settings", "security", "membership"] as View[]).includes(view) && (
         <button className="subpage-back" onClick={() => setView("account")}>

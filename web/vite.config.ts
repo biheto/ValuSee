@@ -7,6 +7,10 @@ export default defineConfig({
     proxy: {
       '/api': process.env.VALUSee_API_TARGET || 'http://127.0.0.1:8100',
       '/health': process.env.VALUSee_API_TARGET || 'http://127.0.0.1:8100',
+      '/robots.txt': process.env.VALUSee_API_TARGET || 'http://127.0.0.1:8100',
+      '/sitemap.xml': process.env.VALUSee_API_TARGET || 'http://127.0.0.1:8100',
+      '/llms.txt': process.env.VALUSee_API_TARGET || 'http://127.0.0.1:8100',
+      '/llms-full.txt': process.env.VALUSee_API_TARGET || 'http://127.0.0.1:8100',
     },
   },
   build: {

@@ -31,6 +31,16 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 const productionHost = !['localhost', '127.0.0.1'].includes(window.location.hostname);
 if ('serviceWorker' in navigator && productionHost) {
   window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('/sw.js');
+    void navigator.serviceWorker.register('/sw.js').then((registration) => {
+      registration.addEventListener('updatefound', () => {
+        const nextWorker = registration.installing;
+        if (!nextWorker) return;
+        nextWorker.addEventListener('statechange', () => {
+          if (nextWorker.state === 'installed' && navigator.serviceWorker.controller) {
+            window.dispatchEvent(new CustomEvent('valuesee:sw-updated'));
+          }
+        });
+      });
+    });
   });
 }

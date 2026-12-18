@@ -506,3 +506,21 @@ def test_copilot_returns_geo_citation_metrics(monkeypatch: pytest.MonkeyPatch) -
     assert cm["citation_utilization_ratio"] == 1.0
     assert cm["unique_domain_count"] == 2
     assert cm["dated_citation_count"] == 1
+
+
+def test_latest_release_endpoint_and_health_expose_update_metadata() -> None:
+    client = TestClient(app)
+    health = client.get("/health")
+    assert health.status_code == 200
+    health_data = health.json()
+    assert health_data["version"] == "0.2.0"
+    assert health_data["release"] == "2026.12.18"
+
+    release = client.get("/api/v1/release/latest")
+    assert release.status_code == 200
+    assert "no-cache" in release.headers.get("cache-control", "")
+    body = release.json()
+    assert body["version"] == "2026.12.18"
+    assert "GEO" in body["title"]
+    assert len(body["highlights"]) >= 4
+

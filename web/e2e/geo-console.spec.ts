@@ -40,3 +40,20 @@ test('admin GEO console displays site readiness and runs visibility probes', asy
   await expect(page.getByText('分引擎执行结果')).toBeVisible();
   await expect(page.getByText(/valuesee_site · ok/)).toBeVisible();
 });
+
+test('storefront shows release update notification, expands highlights, and persists dismissal', async ({ page }) => {
+  await page.goto('/');
+  const notice = page.getByLabel('版本更新通知');
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('2026.12.18');
+
+  await notice.getByRole('button', { name: '更新详情' }).click();
+  await expect(notice).toContainText('AI 搜索与智能体直读');
+  await expect(notice).toContainText('管理端新增「GEO 优化」工作台');
+
+  await notice.getByRole('button', { name: '关闭更新通知' }).click();
+  await expect(notice).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.getByLabel('版本更新通知')).toHaveCount(0);
+});

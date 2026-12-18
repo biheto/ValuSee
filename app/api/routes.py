@@ -68,6 +68,7 @@ from app.core.cron_security import verify_cron_signature
 from app.core.infrastructure import http_metrics, publish_monitor_event
 from app.core.object_storage import delete_stored_object, persist_upload, read_stored_object
 from app.core.paths import runtime_data_dir
+from app.core.release import get_latest_release
 from app.geo.auditor import audit_content_item, audit_public_url
 from app.geo.site import site_geo_readiness, submit_indexnow_urls
 from app.geo.store import geo_store
@@ -1859,6 +1860,12 @@ def admin_delete_content(content_id: str, authorization: str | None = Header(def
     if not shopping_store.delete_content(content_id):
         raise HTTPException(status_code=404, detail="Content not found")
     return {"deleted": True, "content_id": content_id}
+
+
+@router.get("/release/latest", tags=["Release"])
+def latest_release(response: Response) -> dict[str, object]:
+    response.headers["Cache-Control"] = "no-cache, max-age=0"
+    return get_latest_release()
 
 
 @router.get("/admin/geo/overview", tags=["Admin GEO"])

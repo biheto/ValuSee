@@ -130,6 +130,7 @@ The current ValuSee mark is drawn in `web/public/brand/mark.svg`. Its clipped up
   - Added persistent **GEO Visibility & Citation Monitor** (`app/geo/store.py`, `app/geo/visibility.py`) computing Position-Adjusted Word Count (**PAWC**), mention rate, citation share, sentiment, competitor Share of Voice (**SOV**), and third-party **Source Gaps** across `valuesee_site`, configured live `web_search` (`tavily`/`bocha`/`serper`), and configured `llm_answer` without fabricating unconfigured external engine results.
   - Enhanced Shopping Copilot (`app/shopping/copilot.py`) with `citation_metrics` (grounded citation utilization, domain diversity, dated freshness count) and exposed an authenticated `/admin` **GEO 优化** panel (`web/src/AdminGeoPanel.tsx`) backed by `/api/v1/admin/geo/*` routes.
   - Fixed offline test isolation in `app/shopping/web_search.py` to honor `APP_ENV_FILE` alongside `scripts/verify_iteration.py`.
+  - Added versioned release update notification (`app/core/release.py`, `GET /api/v1/release/latest`, `web/src/UpdateNoticeBanner.tsx`, PWA `valuesee-shell-v4` update detection in `web/src/main.tsx` and `web/public/sw.js`) displayed on both the consumer storefront and `/admin`, plus dynamic Vercel rewrites for `/robots.txt`, `/llms.txt`, `/llms-full.txt`, `/sitemap.xml`, and `.md` mirrors without static-file shadowing.
 
 | Area | Status | Notes |
 | --- | --- | --- |

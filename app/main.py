@@ -19,6 +19,7 @@ from app.api.routes import router as project_router
 from app.core.config import settings, validate_production_config
 from app.core.database import database_health
 from app.core.infrastructure import http_metrics, infrastructure_health, infrastructure_prometheus, rate_limiter
+from app.core.release import APP_VERSION, CURRENT_RELEASE
 from app.geo.site import (
     classify_ai_crawler,
     classify_ai_referral,
@@ -41,7 +42,7 @@ from app.shopping.catalog import commerce_catalog
 from app.shopping.store import shopping_store
 
 validate_production_config()
-app = FastAPI(title=settings.app_name, version="0.1.0")
+app = FastAPI(title=settings.app_name, version=APP_VERSION)
 request_logger = logging.getLogger("valuesee.http")
 
 allowed_origins = [item.strip() for item in os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if item.strip()]
@@ -99,7 +100,7 @@ async def protect_api(request: Request, call_next):
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "app": settings.app_name, "env": settings.app_env}
+    return {"status": "ok", "app": settings.app_name, "env": settings.app_env, "version": APP_VERSION, "release": str(CURRENT_RELEASE["version"])}
 
 
 @app.get("/metrics", include_in_schema=False)
